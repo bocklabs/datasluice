@@ -48,9 +48,9 @@ def _freeze_json(value: object, path: str) -> object:
     return _artifact_freeze_json(value, path, error=_contract_error)
 
 
-def _redacted_record_value(value: object, *, _depth: int) -> object:
+def _redacted_record_value(value: object, *, bounded_text: bool, _depth: int) -> object:
     if isinstance(value, str):
-        return redact_string(value)
+        return redact_string(value, bounded=bounded_text)
     if isinstance(value, bytes | bytearray):
         return redact_string(bytes(value).decode("utf-8", errors="replace"))
     if value is None or isinstance(value, bool | int | float):
@@ -58,17 +58,19 @@ def _redacted_record_value(value: object, *, _depth: int) -> object:
     if _depth >= MAX_METADATA_DEPTH:
         return TRUNCATED
     if isinstance(value, Mapping):
-        return redact_record_payload(cast("Mapping[str, object]", value), _depth=_depth)
+        return redact_record_payload(cast("Mapping[str, object]", value), bounded_text=bounded_text, _depth=_depth)
     if isinstance(value, list | tuple):
-        return [_redacted_record_value(nested, _depth=_depth + 1) for nested in value]
+        return [_redacted_record_value(nested, bounded_text=bounded_text, _depth=_depth + 1) for nested in value]
     return redact_string(repr(value))
 
 
-def redact_record_payload(value: Mapping[str, object], *, _depth: int = 0) -> dict[str, object]:
-    """Copy runtime fields with credential redaction, not a bounded evidence projection.
+def redact_record_payload(
+    value: Mapping[str, object], *, bounded_text: bool = False, _depth: int = 0
+) -> dict[str, object]:
+    """Copy runtime fields and redact credential content.
 
-    Every non-credential field remains present. Text length and nesting limits still apply. Use the record's
-    ``to_evidence_dict`` method for retained evidence without field names or values.
+    Preserve text unless the caller requests a text limit. The nesting limit still applies. Use ``to_evidence_dict`` for
+    retained evidence without field names or values.
     """
     if _depth >= MAX_METADATA_DEPTH:
         return {TRUNCATED: TRUNCATED}
@@ -79,7 +81,7 @@ def redact_record_payload(value: Mapping[str, object], *, _depth: int = 0) -> di
         if is_sensitive_record_key(key):
             redacted[key] = REDACTED
         else:
-            redacted[key] = _redacted_record_value(nested, _depth=_depth + 1)
+            redacted[key] = _redacted_record_value(nested, bounded_text=bounded_text, _depth=_depth + 1)
     return redacted
 
 
@@ -639,7 +641,9 @@ class PlatformMetadata:
             "platform": self.platform.value,
             "api_version": self.api_version,
             "deployment": self.deployment,
-            "extensions": redact_record_payload(cast("Mapping[str, object]", _thaw_json(self.extensions))),
+            "extensions": redact_record_payload(
+                cast("Mapping[str, object]", _thaw_json(self.extensions)), bounded_text=True
+            ),
         }
 
     @classmethod

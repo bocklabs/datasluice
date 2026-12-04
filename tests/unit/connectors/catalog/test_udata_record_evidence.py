@@ -21,7 +21,7 @@ from datasluice.connectors.catalog.udata.wire import (
 from datasluice.domain.catalog.redaction import MAX_METADATA_ENTRIES, TRUNCATED
 
 if TYPE_CHECKING:
-    from collections.abc import Callable
+    from collections.abc import Callable, Mapping
 
     from datasluice.domain.catalog.models import MappingRecord
 
@@ -84,11 +84,15 @@ def test_contact_and_visualization_evidence_excludes_names_contacts_and_private_
 
 
 def test_native_dataset_and_organization_evidence_excludes_payload_and_extensions() -> None:
+    description = "Description détaillée. " * 24
+    trailing_text = " Retain the text after the link."
     payload = {
         "id": "private-identifier",
         "name": "Private Person",
         "title": "Private title",
         "slug": "private-title",
+        "description": description,
+        "long_link": f"{description}https://example.test/data?access_token=fixture-value{trailing_text}",
         "custom_extension_name": "private-extension-value",
     }
     records = (
@@ -98,17 +102,23 @@ def test_native_dataset_and_organization_evidence_excludes_payload_and_extension
     )
 
     for record in records:
+        assert record.payload["description"] == description
         assert "private" not in json.dumps(record.to_evidence_dict()).lower()
         assert "custom_extension_name" not in json.dumps(record.to_evidence_dict())
+    expected_link = f"{description}https://example.test/data?access_token=***{trailing_text}"
+    assert records[0].payload["long_link"] == expected_link
+    detail_extensions = cast("Mapping[str, object]", records[1].extensions["udata.dataset"])
+    assert detail_extensions["long_link"] == expected_link
 
 
 def test_native_page_evidence_excludes_private_pagination_and_deployment_metadata() -> None:
     payload = {"id": "private-identifier", "title": "Private title", "long_text": "p" * 1024}
+    link = f"http://private-origin.example.test/?q={'x' * 300}&page=2&token="
     page = mapping.parse_native_page(
         {
             "data": [payload] * 100,
             "page": 1,
-            "next_page": "http://private-origin.example.test/?token=private-token",
+            "next_page": f"{link}private-token",
         }
     )
     envelope = mapping.shape_dataset_page(page)
@@ -118,7 +128,9 @@ def test_native_page_evidence_excludes_private_pagination_and_deployment_metadat
     assert evidence["item_count"] == 100
     assert evidence["truncated"] is True
     assert "private" not in json.dumps(evidence)
-    long_text = envelope.items[0].payload["long_text"]
-    assert isinstance(long_text, str)
-    assert len(long_text) == 256
+    assert envelope.native_page.next_page == f"{link}***"
+    record = envelope.items[0]
+    assert record.payload["long_text"] == payload["long_text"]
+    serialized = cast("dict[str, object]", record.to_dict()["payload"])
+    assert serialized["long_text"] == "p" * 256
     assert envelope.items[0].payload["title"] == "Private title"

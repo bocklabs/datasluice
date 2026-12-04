@@ -15,7 +15,7 @@ from datasluice.domain.catalog.models import (
     ResultEnvelope,
     redact_record_payload,
 )
-from datasluice.domain.catalog.redaction import contains_credential_content, redact_string
+from datasluice.domain.catalog.redaction import redact_string
 from datasluice.errors.catalog import CatalogValidationError, NativeCatalogError
 
 _UDATA_V1_PAGE_ENVELOPE_ACTION = "Verify the deployment serves the stock uData v1 page envelope."
@@ -129,7 +129,7 @@ def _link_field(payload: Mapping[str, object], field_name: str, *, operation: st
             platform=PLATFORM.value,
             safe_action=_UDATA_V1_PAGE_ENVELOPE_ACTION,
         )
-    return redact_string(value) if value is not None and contains_credential_content(value) else value
+    return redact_string(value, bounded=False) if value is not None else None
 
 
 def _string_field(payload: Mapping[str, object], field_name: str, *, operation: str) -> str | None:
