@@ -63,9 +63,11 @@ SENSITIVE_QUERY_KEYS = frozenset(
 )
 
 _QUERY_KEYWORDS = "|".join(re.escape(part) for part in sorted(SENSITIVE_QUERY_KEYS, key=len, reverse=True))
-CREDENTIAL_QUERY_RE = re.compile(rf"(?i)((?:[?&;]|\b)[^=&;\s]*(?:{_QUERY_KEYWORDS})[^=&;\s]*)=[^&;\s]+")
+CREDENTIAL_QUERY_RE = re.compile(
+    rf"(?i)(?<![^?=&;\s])(?=[^?=&;\s]++=[^&;\s])([^?=&;\s]*?(?:{_QUERY_KEYWORDS})[^?=&;\s]*+)=[^&;\s]++"
+)
 AUTH_SCHEME_RE = re.compile(r"(?i)\b(bearer|basic)\s+[a-z0-9._~+/=-]{8,}")
-USERINFO_RE = re.compile(r"(?i)\b([a-z][a-z0-9+.-]*://[^:@/\s]*):([^@\s]*)@")
+USERINFO_RE = re.compile(r"(?i)(?<![\w+.-])([a-z][a-z0-9+.-]*+://[^:@/\s?#]*+):([^@/\s?#]*+)@")
 _SCAN_MARGIN = 64
 
 
@@ -86,11 +88,15 @@ def contains_credential_content(value: object) -> bool:
     return False
 
 
-def redact_string(value: str) -> str:
-    """Return a bounded string with credential-shaped content replaced."""
-    scrubbed = USERINFO_RE.sub(r"\1:***@", _output_window(value))
+def redact_string(value: str, *, bounded: bool = True) -> str:
+    """Replace credential-shaped content.
+
+    By default, limit the output to 256 characters.
+    """
+    scrubbed = USERINFO_RE.sub(r"\1:***@", _output_window(value) if bounded else value)
     scrubbed = CREDENTIAL_QUERY_RE.sub(r"\1=***", scrubbed)
-    return AUTH_SCHEME_RE.sub(r"\1 ***", scrubbed)[:MAX_TEXT_LENGTH]
+    scrubbed = AUTH_SCHEME_RE.sub(r"\1 ***", scrubbed)
+    return scrubbed[:MAX_TEXT_LENGTH] if bounded else scrubbed
 
 
 def _render_unsupported(value: object) -> str:
