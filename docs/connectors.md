@@ -87,6 +87,8 @@ The dataset summary mapper redacts credential-bearing fields before it returns t
 Other family decoders can apply their existing field allowlists or credential redaction.
 Live uData records preserve the full text of non-sensitive values.
 Dataset summaries, details, and suggestions expose portal-specific fields under `record.extensions["udata.dataset"]`.
+Their `timestamps` mapping gives timezone-aware datetimes for fields present in the response.
+It preserves date-only frequency dates and explicit nulls.
 
 Use `record.to_lossless_dict()` to export a `NativeRecord` or `MappingRecord` to JSON.
 The schema-v1 export preserves full non-sensitive values, including text, collection entries, and nesting.

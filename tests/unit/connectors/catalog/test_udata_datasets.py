@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import json
 from collections.abc import Mapping
+from datetime import datetime
 from typing import TYPE_CHECKING, cast
 
 import pytest
@@ -1279,7 +1280,7 @@ def test_wr05_v1_page_retains_previous_link_and_field_presence() -> None:
         "page": 2,
         "page_size": 20,
         "previous_page": "http://127.0.0.1:5640/api/1/datasets/?page=1",
-        "next_page": "/api/1/datasets/?page=3&token=redact-this",
+        "next_page": "/api/1/datasets/?page=3&%74oken=redact-this",
         "total": 3,
     }
     routes = _site_first({("GET", "http://127.0.0.1:5640/api/1/datasets/?page=1&page_size=20"): body})
@@ -1287,7 +1288,7 @@ def test_wr05_v1_page_retains_previous_link_and_field_presence() -> None:
         envelope = client.datasets.list()
 
     assert envelope.native_page.previous_page == "http://127.0.0.1:5640/api/1/datasets/?page=1"
-    assert envelope.native_page.next_page == f"/api/1/datasets/?page=3&token={REDACTED}"
+    assert envelope.native_page.next_page == f"/api/1/datasets/?page=3&%74oken={REDACTED}"
     assert "redact-this" not in repr(envelope)
     assert "previous_page" in envelope.native_page.present_fields
     assert envelope.platform is not None
@@ -1450,6 +1451,9 @@ def test_dataset_timestamp_validation_preserves_wire_values_and_presence(value: 
     record = wire.parse_dataset_detail(payload)
     assert record.payload["created_at"] == value
     assert record.payload["last_modified"] == value
+    expected = None if value is None else datetime.fromisoformat(value)
+    assert record.timestamps == {"created_at": expected, "last_modified": expected}
+    assert type(record).from_dict(record.to_lossless_dict()).timestamps == record.timestamps
     assert "created_at" not in wire.parse_dataset_detail(_dataset_doc()).payload
     assert "last_modified" not in wire.parse_dataset_detail(_dataset_doc()).payload
 
@@ -1650,7 +1654,7 @@ def test_dataset_records_preserve_access_request_links_with_credentials_redacted
 
 
 def test_dataset_read_rejects_sensitive_response_ids() -> None:
-    item = _dataset_doc("id?sig=fixture-value")
+    item = _dataset_doc("id?%73ig=fixture-value")
     for parse in (mapping.parse_dataset_summary, wire.parse_dataset_detail):
         with pytest.raises(CatalogValidationError) as raised:
             parse(item)

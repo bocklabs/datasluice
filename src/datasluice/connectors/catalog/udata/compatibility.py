@@ -214,8 +214,9 @@ class UDataRouteGate:
         if deadline is not None:
             deadline.assert_dispatchable()
         with self._lock:
-            if generation == self._generation:
-                self._cache[api] = (surface, self._clock())
+            if generation != self._generation:
+                raise ValueError("The Swagger evidence was invalidated while the probe was active.")
+            self._cache[api] = (surface, self._clock())
         return surface
 
     @staticmethod

@@ -1350,6 +1350,8 @@ class _AsyncUDataClientOptions(_UDataClientOptions, total=False):
 class _UDataClientCore(metaclass=_ImmutableClientType):
     """Shared strict-gate state for the sync and async uData clients."""
 
+    _closed_error: ClassVar[str]
+
     def __init__(
         self,
         transport: CatalogTransport | AsyncCatalogTransport,
@@ -1419,13 +1421,19 @@ class _UDataClientCore(metaclass=_ImmutableClientType):
         """Expose the underlying transport as the public introspection seam."""
         return self._transport
 
+    def _require_open(self) -> None:
+        if self._closed:
+            raise RuntimeError(self._closed_error)
+
     def _resolved_credential(self, operation: str) -> object | None:
         """Resolve the current credential once for pre-dispatch validation."""
+        self._require_open()
         self._require_route_operation(_operation_id_from(operation))
         return _refreshed_credential(self._credentials)
 
     async def _resolved_credential_async(self, operation: str) -> object | None:
         """Resolve the current credential asynchronously for pre-dispatch validation."""
+        self._require_open()
         self._require_route_operation(_operation_id_from(operation))
         return await _refreshed_credential_async(self._credentials)
 
@@ -1452,6 +1460,7 @@ class _UDataClientCore(metaclass=_ImmutableClientType):
         effective: EffectiveCapabilityProfile,
         permissions: EffectivePermissions | None = None,
     ) -> None:
+        self._require_open()
         self._require_route_operation(owning_id)
         build_catalog_operation_guard(owning_id, effective, permissions=permissions).require_allowed()
 
@@ -1490,13 +1499,12 @@ class _UDataClientCore(metaclass=_ImmutableClientType):
         return scope
 
     def _dataset_deadline(
-        self, owning_operation: str, overrides: _DatasetCallOverrides, closed_error: str
+        self, owning_operation: str, overrides: _DatasetCallOverrides
     ) -> tuple[OperationId, DeadlineMonitor]:
         unknown = set(overrides) - set(_DatasetCallOverrides.__annotations__)
         if unknown:
             raise TypeError(f"Unknown dataset call overrides: {sorted(unknown)}.")
-        if self._closed:
-            raise RuntimeError(closed_error)
+        self._require_open()
         owning_id = _operation_id_from(owning_operation)
         deadline = overrides.get("deadline") or DeadlineMonitor(self._budget, clock=self._clock)
         deadline.assert_dispatchable(str(owning_id), PLATFORM.value)
@@ -1845,6 +1853,8 @@ class _UDataClientCore(metaclass=_ImmutableClientType):
 class SyncUDataClient(_UDataClientCore):
     """Synchronous strict-version uData client: one anonymous probe, one dataset read."""
 
+    _closed_error = _SYNC_UDATA_CLIENT_CLOSED
+
     def __init__(
         self,
         transport: CatalogTransport,
@@ -1987,10 +1997,11 @@ class SyncUDataClient(_UDataClientCore):
     def _admit_route(
         self, owning_id: OperationId, method: str, path: str, *, deadline: DeadlineMonitor | None = None
     ) -> None:
-        observed = self._require_site_version(deadline=deadline)
-        self._route_gate.require(method, path, str(owning_id), observed.version, deadline)
-        if self._closed:
-            raise RuntimeError(_SYNC_UDATA_CLIENT_CLOSED)
+        try:
+            observed = self._require_site_version(deadline=deadline)
+            self._route_gate.require(method, path, str(owning_id), observed.version, deadline)
+        finally:
+            self._require_open()
 
     def datasets_list(
         self, operation: CatalogOperationRequest, guard: CatalogOperationGuard
@@ -2009,6 +2020,7 @@ class SyncUDataClient(_UDataClientCore):
         _dispatch_sync: Callable[..., RuntimeResponse] = _controlled_dispatch_gate.dispatch_sync,
     ) -> RuntimeResponse:
         with attempt.dispatch(form_body) as request:
+            self._require_open()
             if controlled:
                 attempt.response = _dispatch_sync(
                     self, self._transport, request, credential, json_body, origin=self._origin
@@ -2034,7 +2046,7 @@ class SyncUDataClient(_UDataClientCore):
         **overrides: Unpack[_DatasetCallOverrides],
     ) -> tuple[int, object, RuntimeResponse]:
         """Run one guarded dataset request scoped to its owning route operation."""
-        owning_id, deadline = self._dataset_deadline(owning_operation, overrides, _SYNC_UDATA_CLIENT_CLOSED)
+        owning_id, deadline = self._dataset_deadline(owning_operation, overrides)
         self._require_route_operation(owning_id)
         self._admit_route(owning_id, method, path, deadline=deadline)
         if overrides.get("omit_credential", False):
@@ -2165,6 +2177,7 @@ class SyncUDataClient(_UDataClientCore):
         try:
             before = self._breakers.inspect(key)
             try:
+                self._require_open()
                 response = cast("RuntimeStreamResponse", send(request))
             except TransportError:
                 after = self._breakers.record_transport_failure(key)
@@ -2249,6 +2262,7 @@ class SyncUDataClient(_UDataClientCore):
             recorded = False
             before = self._breakers.inspect(key)
             try:
+                self._require_open()
                 response = sync_transport.send(request)
             except TransportError:
                 recorded = True
@@ -2317,6 +2331,8 @@ class SyncUDataClient(_UDataClientCore):
 
 class AsyncUDataClient(_UDataClientCore):
     """Asynchronous strict-version uData client: one anonymous probe, one dataset read."""
+
+    _closed_error = _ASYNC_UDATA_CLIENT_CLOSED
 
     def __init__(
         self,
@@ -2458,10 +2474,11 @@ class AsyncUDataClient(_UDataClientCore):
     async def _admit_route_async(
         self, owning_id: OperationId, method: str, path: str, *, deadline: DeadlineMonitor | None = None
     ) -> None:
-        observed = await self.site_version(deadline=deadline)
-        await self._route_gate.require_async(method, path, str(owning_id), observed.version, deadline)
-        if self._closed:
-            raise RuntimeError(_ASYNC_UDATA_CLIENT_CLOSED)
+        try:
+            observed = await self.site_version(deadline=deadline)
+            await self._route_gate.require_async(method, path, str(owning_id), observed.version, deadline)
+        finally:
+            self._require_open()
 
     async def datasets_list(
         self, operation: CatalogOperationRequest, guard: CatalogOperationGuard
@@ -2520,6 +2537,7 @@ class AsyncUDataClient(_UDataClientCore):
             recorded = False
             before = self._breakers.inspect(key)
             try:
+                self._require_open()
                 response = await async_transport.send(request)
             except TransportError:
                 recorded = True
@@ -2581,6 +2599,7 @@ class AsyncUDataClient(_UDataClientCore):
             request = replace(request, body=form_body())
         if request.deadline is not None:
             request.deadline.assert_dispatchable()
+        self._require_open()
         response = None
         try:
             if controlled:
@@ -2799,6 +2818,7 @@ class AsyncUDataClient(_UDataClientCore):
         try:
             before = self._breakers.inspect(key)
             try:
+                self._require_open()
                 response = cast("AsyncRuntimeStreamResponse", await send(request))
             except TransportError:
                 after = self._breakers.record_transport_failure(key)

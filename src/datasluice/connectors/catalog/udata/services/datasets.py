@@ -21,6 +21,7 @@ from datasluice.connectors.catalog.udata.models.datasets import (
     DatasetSearchQuery,
     DatasetSuggestQuery,
     DatasetUpdateInput,
+    NativeDatasetRecord,
 )
 from datasluice.connectors.catalog.udata.services._receipts import (
     FailureReceipt,
@@ -736,7 +737,7 @@ class SyncDatasetsService:
             cast("bytes", text), "application/atom+xml", response_media_type=negotiated, operation=operation
         )
 
-    def get(self, dataset_id: str) -> NativeRecord:
+    def get(self, dataset_id: str) -> NativeDatasetRecord:
         """GET /api/1/datasets/<id>/ (row 42)."""
         operation = wire.DATASET_OPERATIONS["get"]
         status, payload, _ = self._client._dataset_call(
@@ -859,7 +860,7 @@ class SyncDatasetsService:
             operation=operation,
         )
 
-    def suggest(self, query: DatasetSuggestQuery) -> tuple[NativeRecord, ...]:
+    def suggest(self, query: DatasetSuggestQuery) -> tuple[NativeDatasetRecord, ...]:
         """GET /api/1/datasets/suggest/ (row 67)."""
         operation = wire.DATASET_OPERATIONS["suggest"]
         method, path, _, _ = wire.suggest_request(query)
@@ -880,7 +881,7 @@ class SyncDatasetsService:
         status, payload, _ = self._client._dataset_call(method=method, path=path, owning_operation=operation)
         return _shape_page(payload, operation=operation, status_code=status)
 
-    def get_v2(self, dataset_id: str) -> NativeRecord:
+    def get_v2(self, dataset_id: str) -> NativeDatasetRecord:
         """GET /api/2/datasets/<id>/ (row 77)."""
         operation = wire.DATASET_OPERATIONS["v2_get"]
         identifier = wire._required_id(dataset_id, operation=operation)
@@ -1142,7 +1143,7 @@ class AsyncDatasetsService:
             cast("bytes", body), "application/atom+xml", response_media_type=negotiated, operation=operation
         )
 
-    async def get(self, dataset_id: str) -> NativeRecord:
+    async def get(self, dataset_id: str) -> NativeDatasetRecord:
         """GET /api/1/datasets/<id>/ (row 42)."""
         operation = wire.DATASET_OPERATIONS["get"]
         identifier = wire._required_id(dataset_id, operation=operation)
@@ -1264,7 +1265,7 @@ class AsyncDatasetsService:
             operation=operation,
         )
 
-    async def suggest(self, query: DatasetSuggestQuery) -> tuple[NativeRecord, ...]:
+    async def suggest(self, query: DatasetSuggestQuery) -> tuple[NativeDatasetRecord, ...]:
         """GET /api/1/datasets/suggest/ (row 67)."""
         operation = wire.DATASET_OPERATIONS["suggest"]
         method, path, _, _ = wire.suggest_request(query)
@@ -1291,7 +1292,7 @@ class AsyncDatasetsService:
         )
         return _shape_page(payload, operation=operation, status_code=status)
 
-    async def get_v2(self, dataset_id: str) -> NativeRecord:
+    async def get_v2(self, dataset_id: str) -> NativeDatasetRecord:
         """GET /api/2/datasets/<id>/ (row 77)."""
         operation = wire.DATASET_OPERATIONS["v2_get"]
         identifier = wire._required_id(dataset_id, operation=operation)

@@ -3,13 +3,17 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
-from datetime import datetime
 from typing import TYPE_CHECKING, cast
 from urllib.parse import quote, urlencode
 
 from datasluice._uri import sanitize_uri
 from datasluice.connectors.catalog.udata.mapping import _DATASETS_OPERATION_ID, PLATFORM, parse_native_page
 from datasluice.connectors.catalog.udata.models._segment import path_segment
+from datasluice.connectors.catalog.udata.models.datasets import (
+    _DATASET_DATE_FIELDS,
+    NativeDatasetRecord,
+    _dataset_timestamp,
+)
 from datasluice.connectors.catalog.udata.wire._rdf import RDF_FORMAT_MEDIA_TYPES, validate_format_extension
 from datasluice.connectors.catalog.udata.wire._text_document import (
     APPROVED_TEXT_MEDIA_TYPES,
@@ -88,9 +92,6 @@ _DATASET_STRING_FIELDS = frozenset(
     }
 )
 _DATASET_BOOLEAN_FIELDS = frozenset({"private", "featured"})
-_DATASET_DATE_FIELDS = frozenset(
-    {"created_at", "last_modified", "last_update", "deleted", "archived", "frequency_date"}
-)
 _DATASET_MAPPING_FIELDS = frozenset(
     {
         "organization",
@@ -316,11 +317,11 @@ def _validate_dataset_optional_string(field: str, value: object, *, operation: s
     if field not in _DATASET_DATE_FIELDS:
         return
     try:
-        parsed = datetime.fromisoformat(value)
-        if parsed.utcoffset() is not None or (field == "frequency_date" and value == parsed.date().isoformat()):
-            return
+        _dataset_timestamp(field, value)
     except ValueError:
         pass
+    else:
+        return
     raise _invalid_field(field, operation, "an ISO 8601 timestamp with a timezone")
 
 
@@ -353,11 +354,11 @@ def _redact_dataset_payload(payload: Mapping[str, object]) -> dict[str, object]:
     return redacted
 
 
-def _native_dataset(payload: Mapping[str, object]) -> NativeRecord:
+def _native_dataset(payload: Mapping[str, object]) -> NativeDatasetRecord:
     identifier = cast("str", payload["id"])
     known = {key: value for key, value in payload.items() if key in _DATASET_DETAIL_FIELDS}
     unknown = {key: value for key, value in payload.items() if key not in _DATASET_DETAIL_FIELDS}
-    return NativeRecord(
+    return NativeDatasetRecord(
         platform=PLATFORM,
         resource_kind=ResourceKind.DATASET,
         id=CatalogId(platform=PLATFORM, resource_kind=ResourceKind.DATASET, value=identifier),
@@ -457,7 +458,7 @@ def v2_extras_delete_request(
 
 def parse_dataset_detail(
     payload: object, *, operation: str = _DATASETS_OPERATION_ID, status_code: int | None = None
-) -> NativeRecord:
+) -> NativeDatasetRecord:
     """Decode one full v1/v2 dataset document into a native record.
 
     The documented core fields (``id``, ``title``, ``slug``) are type-checked; unknown portal fields are retained in the
@@ -481,7 +482,7 @@ def parse_dataset_detail(
 
 def parse_suggestions(
     payload: object, *, operation: str = _DATASETS_OPERATION_ID, status_code: int | None = None
-) -> tuple[NativeRecord, ...]:
+) -> tuple[NativeDatasetRecord, ...]:
     """Decode the suggest response into bounded native suggestion records."""
     try:
         if not isinstance(payload, list) or not all(isinstance(item, Mapping) for item in payload):

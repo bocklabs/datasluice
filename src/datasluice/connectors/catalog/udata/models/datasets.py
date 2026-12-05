@@ -4,19 +4,50 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from dataclasses import dataclass
-from typing import TYPE_CHECKING
+from datetime import date, datetime
+from types import MappingProxyType
 
 from datasluice.connectors.catalog.udata.models._segment import paging
 from datasluice.connectors.catalog.udata.models.reuses import ReuseFollowersQuery
-from datasluice.domain.catalog.models import _freeze_json, _thaw_json
+from datasluice.domain.catalog.models import NativeRecord, _freeze_json, _thaw_json
 from datasluice.domain.catalog.receipts import MutationReceipt
 from datasluice.domain.catalog.udata import _query_params
 from datasluice.exceptions import DataSluiceError
 
-if TYPE_CHECKING:
-    from datasluice.domain.catalog.models import NativeRecord
-
 DatasetFollowersQuery = ReuseFollowersQuery
+
+_DATASET_DATE_FIELDS = frozenset(
+    {"created_at", "last_modified", "last_update", "deleted", "archived", "frequency_date"}
+)
+
+
+def _dataset_timestamp(field: str, value: object) -> datetime | date | None:
+    if value is None:
+        return None
+    if isinstance(value, str):
+        parsed = datetime.fromisoformat(value)
+        if parsed.utcoffset() is not None:
+            return parsed
+        if field == "frequency_date" and value == parsed.date().isoformat():
+            return parsed.date()
+    raise ValueError("The uData dataset timestamp requires a timezone.")
+
+
+@dataclass(frozen=True)
+class NativeDatasetRecord(NativeRecord):
+    """A uData dataset with typed timestamps and original JSON values."""
+
+    @property
+    def timestamps(self) -> Mapping[str, datetime | date | None]:
+        """Return date fields present in the record as timezone-aware instants or dates."""
+        return MappingProxyType(
+            {
+                field: _dataset_timestamp(field, self.payload[field])
+                for field in _DATASET_DATE_FIELDS
+                if field in self.payload
+            }
+        )
+
 
 _V1_LIST_SORTS = frozenset({"title", "created", "last_update", "reuses", "followers", "views"})
 _V1_LIST_FILTERS = frozenset(

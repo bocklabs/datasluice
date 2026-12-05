@@ -25,15 +25,20 @@ SENSITIVE_PARTS = frozenset(
         "consumer_key",
         "client_key",
         "signature",
-        "body",
         "header",
     }
 )
+
+_WORD_BOUNDARY = re.compile(r"(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])")
 
 
 def is_sensitive_record_key(key: str) -> bool:
     """Return whether one record key names a credential-bearing or raw-body field."""
     normalized = key.lower().replace("-", "_")
+    if "body" in normalized:
+        words = _WORD_BOUNDARY.sub("_", key).lower().replace("-", "_").split("_")
+        if "body" in words or normalized in {"rawbody", "requestbody", "responsebody"}:
+            return True
     return any(part in normalized for part in SENSITIVE_PARTS)
 
 
@@ -62,13 +67,19 @@ SENSITIVE_QUERY_KEYS = frozenset(
     }
 )
 
-_QUERY_KEYWORDS = "|".join(re.escape(part) for part in sorted(SENSITIVE_QUERY_KEYS, key=len, reverse=True))
+
+def _encoded_keyword(key: str) -> str:
+    return "".join(rf"(?:{re.escape(char)}|%{ord(char):02x}|%{ord(char.upper()):02x})" for char in key)
+
+
+_QUERY_KEYWORDS = "|".join(_encoded_keyword(part) for part in sorted(SENSITIVE_QUERY_KEYS, key=len, reverse=True))
+_SIGNATURE_KEY = _encoded_keyword("sig")
 CREDENTIAL_QUERY_RE = re.compile(
     rf"(?i)(?<![^?=&;#\s])(?=[^?=&;#\s]++=[^&;#\s])"
-    rf"(sig|[^?=&;#\s]*?(?:{_QUERY_KEYWORDS})[^?=&;#\s]*+)=[^&;#\s]++"
+    rf"({_SIGNATURE_KEY}|[^?=&;#\s]*?(?:{_QUERY_KEYWORDS})[^?=&;#\s]*+)=[^&;#\s]++"
 )
 AUTH_SCHEME_RE = re.compile(r"(?i)\b(bearer|basic)\s+[a-z0-9._~+/=-]{8,}")
-USERINFO_RE = re.compile(r"(?i)(?<![\w+.-])([a-z][a-z0-9+.-]*+://[^:@/\s?#]*+):([^@/\s?#]*+)@")
+USERINFO_RE = re.compile(r"(?i)(?<![\w+.-])((?:[a-z][a-z0-9+.-]*+:)?//)([^:@/\s?#]*+:)?[^@/\s?#]*+@")
 _SCAN_MARGIN = 64
 
 
@@ -94,7 +105,7 @@ def redact_string(value: str, *, bounded: bool = True) -> str:
 
     By default, limit the output to 256 characters.
     """
-    scrubbed = USERINFO_RE.sub(r"\1:***@", _output_window(value) if bounded else value)
+    scrubbed = USERINFO_RE.sub(r"\1\2***@", _output_window(value) if bounded else value)
     scrubbed = CREDENTIAL_QUERY_RE.sub(r"\1=***", scrubbed)
     scrubbed = AUTH_SCHEME_RE.sub(r"\1 ***", scrubbed)
     return scrubbed[:MAX_TEXT_LENGTH] if bounded else scrubbed

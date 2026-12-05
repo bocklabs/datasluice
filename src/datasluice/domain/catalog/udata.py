@@ -6,7 +6,7 @@ from dataclasses import dataclass, field
 from typing import cast
 
 from datasluice.domain.catalog.ids import CatalogId, CatalogPlatform, ResourceKind
-from datasluice.domain.catalog.models import _freeze_json, _thaw_json
+from datasluice.domain.catalog.models import _freeze_json, _thaw_json, redact_record_payload
 from datasluice.domain.catalog.receipts import MutationReceipt
 
 ROOT_OPERATION = "udata/api-v1.root-and-effective-profile-probe"
@@ -145,6 +145,10 @@ def _freeze_mapping(value: Mapping[str, object], path: str) -> Mapping[str, obje
     return frozen
 
 
+def _redacted_mapping(value: Mapping[str, object], path: str) -> Mapping[str, object]:
+    return _freeze_mapping(redact_record_payload(_freeze_mapping(value, path)), path)
+
+
 def _query_filter_text(value: object, key: str) -> str:
     return cast("str", value)
 
@@ -235,7 +239,7 @@ def _validate_site_profile_collections(payload: Mapping[str, object]) -> None:
 
 def _site_profile_extensions(payload: Mapping[str, object], extensions: Mapping[str, object]) -> Mapping[str, object]:
     unknown = {key: value for key, value in payload.items() if key not in _SITE_FIELDS}
-    provided = _freeze_mapping(extensions, "udata.site_profile.extensions")
+    provided = _redacted_mapping(extensions, "udata.site_profile.extensions")
     if unknown:
         merged = dict(provided)
         merged.setdefault("udata.site", unknown)
@@ -449,8 +453,9 @@ class SiteProfile:
             raise ValueError("uData site presence must be an immutable set of field names.")
         if not present.issubset(frozen):
             raise ValueError("uData site presence cannot include omitted fields.")
+        frozen = _freeze_mapping(redact_record_payload(frozen), "udata.site_profile.payload")
         object.__setattr__(self, "payload", frozen)
-        object.__setattr__(self, "present_fields", present)
+        object.__setattr__(self, "present_fields", present.intersection(frozen))
         object.__setattr__(self, "extensions", _site_profile_extensions(frozen, self.extensions))
 
     @property
@@ -801,7 +806,7 @@ class SiteDocument:
     size_bytes: int
     sha256: str
     metadata: Mapping[str, object] = field(default_factory=dict)
-    data: Mapping[str, object] | None = None
+    data: Mapping[str, object] | None = field(default=None, repr=False)
     location: str | None = None
     format: str | None = None
 
@@ -816,9 +821,9 @@ class SiteDocument:
             raise ValueError("uData site document sizes must be non-negative integers.")
         if not isinstance(self.sha256, str) or _SHA256.fullmatch(self.sha256) is None:
             raise ValueError("uData site documents require a SHA-256 digest.")
-        object.__setattr__(self, "metadata", _freeze_mapping(self.metadata, "udata.site_document.metadata"))
+        object.__setattr__(self, "metadata", _redacted_mapping(self.metadata, "udata.site_document.metadata"))
         if self.data is not None:
-            object.__setattr__(self, "data", _freeze_mapping(self.data, "udata.site_document.data"))
+            object.__setattr__(self, "data", _redacted_mapping(self.data, "udata.site_document.data"))
         _require_optional_text(self.location, "uData site document locations must be non-empty strings when supplied.")
         _require_optional_text(self.format, "uData site document formats must be non-empty strings when supplied.")
 

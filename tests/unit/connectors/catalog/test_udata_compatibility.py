@@ -107,7 +107,8 @@ def test_sync_gate_probes_independent_api_versions_concurrently() -> None:
         finally:
             release.set()
         for future in pending:
-            future.result(timeout=3)
+            with pytest.raises(CatalogUnavailableError, match="route surface cannot be verified"):
+                future.result(timeout=3)
     for api in entered:
         gate.require("GET", f"/api/{api}/datasets/", "udata/read", "17.6.0")
     assert len(transport.requests) == 4
@@ -381,6 +382,48 @@ def test_close_during_swagger_admission_prevents_the_pending_read() -> None:
     assert [request.url.rsplit("/", 1)[-1] for request in transport.router.requests] == ["", "swagger.json"]
 
 
+def test_close_during_credential_resolution_prevents_the_pending_read() -> None:
+    class ClosingCredentialProvider:
+        async def resolve_async(self) -> None:
+            await client.aclose()
+
+    transport = RecordingAsyncTransport()
+    client = AsyncUDataClient(
+        transport,
+        declared_udata_profile(),
+        origin="http://127.0.0.1:5640",
+        credentials=ClosingCredentialProvider(),
+        owns_transport=False,
+    )
+    with pytest.raises(RuntimeError, match="client is closed"):
+        asyncio.run(client.datasets.list())
+    assert len(transport.requests) == 2
+
+
+def test_close_during_retry_delay_prevents_another_dispatch() -> None:
+    class RetryTransport(RecordingAsyncTransport):
+        async def send(self, request: RuntimeRequest) -> RuntimeResponse:
+            response = await super().send(request)
+            if "/datasets/?" in request.url:
+                return RuntimeResponse(503, {}, b"")
+            return response
+
+    async def close_before_retry(_delay: float) -> None:
+        await client.aclose()
+
+    transport = RetryTransport()
+    client = AsyncUDataClient(
+        transport,
+        declared_udata_profile(),
+        origin="http://127.0.0.1:5640",
+        owns_transport=False,
+        retry_sleep=close_before_retry,
+    )
+    with pytest.raises(RuntimeError, match="client is closed"):
+        asyncio.run(client.datasets.list())
+    assert len(transport.requests) == 3
+
+
 @pytest.mark.parametrize("entry", ["detail", "site", "stream", "redirect", "v2"])
 def test_async_native_entry_points_share_route_admission(entry: str) -> None:
     response = (
@@ -527,7 +570,9 @@ def test_refresh_during_an_async_probe_does_not_restore_stale_evidence(probe_pat
                 await pending
             assert raised.value.version_state == "invalidated"
         else:
-            await pending
+            with pytest.raises(CatalogUnavailableError, match="route surface cannot be verified"):
+                await pending
+        assert not any("/datasets/?" in request.url for request in transport.router.requests)
         await client.datasets_list(*_datasets_operation())
         assert transport.probes == 2
         await client.aclose()

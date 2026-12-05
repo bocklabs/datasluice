@@ -4,7 +4,7 @@ import math
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from itertools import islice
-from typing import ClassVar, cast
+from typing import ClassVar, Self, cast
 
 from datasluice._uri import sanitize_uri
 from datasluice.domain._json import object_dict
@@ -49,40 +49,45 @@ def _freeze_json(value: object, path: str) -> object:
     return _artifact_freeze_json(value, path, error=_contract_error)
 
 
-def _redacted_record_value(value: object, *, bounded_text: bool, _depth: int) -> object:
+def _redacted_record_value(value: object, *, bounded_text: bool, _mask_private: bool, _depth: int) -> object:
     if isinstance(value, str):
-        return redact_string(value, bounded=bounded_text)
+        return redact_string(value) if bounded_text else _redact_export_text(value)
     if isinstance(value, bytes | bytearray):
         return redact_string(bytes(value).decode("utf-8", errors="replace"))
     if value is None or isinstance(value, bool | int | float):
         return value
-    if _depth >= MAX_METADATA_DEPTH:
+    if bounded_text and _depth >= MAX_METADATA_DEPTH:
         return TRUNCATED
     if isinstance(value, Mapping):
-        return redact_record_payload(cast("Mapping[str, object]", value), bounded_text=bounded_text, _depth=_depth)
+        return redact_record_payload(value, bounded_text=bounded_text, _mask_private=_mask_private, _depth=_depth)
     if isinstance(value, list | tuple):
-        return [_redacted_record_value(nested, bounded_text=bounded_text, _depth=_depth + 1) for nested in value]
+        return [
+            _redacted_record_value(nested, bounded_text=bounded_text, _mask_private=_mask_private, _depth=_depth + 1)
+            for nested in value
+        ]
     return redact_string(repr(value))
 
 
 def redact_record_payload(
-    value: Mapping[str, object], *, bounded_text: bool = False, _depth: int = 0
+    value: Mapping[str, object], *, bounded_text: bool = False, _mask_private: bool = False, _depth: int = 0
 ) -> dict[str, object]:
     """Copy runtime fields and redact credential content.
 
-    Preserve text unless the caller requests a text limit. The nesting limit still applies. Use ``to_evidence_dict`` for
-    retained evidence without field names or values.
+    Preserve text and nesting in live records. Use ``to_evidence_dict`` for retained evidence without field values.
     """
-    if _depth >= MAX_METADATA_DEPTH:
+    if bounded_text and _depth >= MAX_METADATA_DEPTH:
         return {TRUNCATED: TRUNCATED}
     redacted: dict[str, object] = {}
     for key, nested in value.items():
-        if not isinstance(key, str):
+        if not isinstance(key, str) or _redact_export_text(key) != key:
             continue
-        if is_sensitive_record_key(key):
-            redacted[key] = REDACTED
-        else:
-            redacted[key] = _redacted_record_value(nested, bounded_text=bounded_text, _depth=_depth + 1)
+        if _mask_private:
+            nested = _private_masked(key, nested)
+        elif is_sensitive_record_key(key):
+            nested = REDACTED
+        redacted[key] = _redacted_record_value(
+            nested, bounded_text=bounded_text, _mask_private=_mask_private, _depth=_depth + 1
+        )
     return redacted
 
 
@@ -166,24 +171,6 @@ def _serialized_record_payload(value: Mapping[str, object]) -> dict[str, object]
 
 def _redact_export_text(value: str) -> str:
     return redact_string(sanitize_uri(value), bounded=False)
-
-
-def _lossless_record_value(value: object) -> object:
-    if isinstance(value, Mapping):
-        return _lossless_record_payload(value)
-    if isinstance(value, tuple):
-        return [_lossless_record_value(item) for item in value]
-    if isinstance(value, str):
-        return _redact_export_text(value)
-    return value
-
-
-def _lossless_record_payload(payload: Mapping[str, object]) -> dict[str, object]:
-    return {
-        key: _lossless_record_value(_private_masked(key, value))
-        for key, value in payload.items()
-        if _redact_export_text(key) == key
-    }
 
 
 def _record_evidence(kind: str, value: object) -> dict[str, object]:
@@ -478,8 +465,11 @@ class NativeRecord:
         """
         if _redact_export_text(self.id.value) != self.id.value:
             raise _contract_error("native_record.id")
-        payload = _lossless_record_payload(self.payload)
+        payload = redact_record_payload(self.payload, _mask_private=True)
         if self.platform == CatalogPlatform.UDATA and self.resource_kind == ResourceKind.DATASET:
+            visibility = self.payload.get("private")
+            if isinstance(visibility, bool):
+                payload["private"] = visibility
             url = self.payload.get("authorization_request_url")
             if isinstance(url, str):
                 payload["authorization_request_url"] = _redact_export_text(url)
@@ -492,7 +482,7 @@ class NativeRecord:
             "resource_kind": self.resource_kind.value,
             "id": self.id.to_dict(),
             "payload": payload,
-            "extensions": _lossless_record_payload(self.extensions),
+            "extensions": redact_record_payload(self.extensions, _mask_private=True),
         }
 
     def to_evidence_dict(self) -> dict[str, object]:
@@ -500,7 +490,7 @@ class NativeRecord:
         return _record_evidence("native_record", (self.payload, self.extensions))
 
     @classmethod
-    def from_dict(cls, value: object) -> NativeRecord:
+    def from_dict(cls, value: object) -> Self:
         """Decode one strict native record envelope; the lossless wire form is v1 and the bounded artifact is v2."""
         data = _strict_envelope(
             value,
@@ -583,7 +573,7 @@ class MappingRecord:
         return {
             "schema_version": 1,
             "kind": self.kind,
-            "payload": _lossless_record_payload(self.payload),
+            "payload": redact_record_payload(self.payload, _mask_private=True),
         }
 
     def to_evidence_dict(self) -> dict[str, object]:

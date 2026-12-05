@@ -6,6 +6,7 @@ import io
 import json
 import os
 import sys
+import traceback
 from contextlib import ExitStack, redirect_stdout
 from dataclasses import replace
 from types import FunctionType, ModuleType
@@ -35,7 +36,7 @@ from datasluice.connectors.catalog.udata.models.root_profile import (
     SiteProfile,
     SiteReuseCsvQuery,
 )
-from datasluice.connectors.catalog.udata.probes import UDataVersionError
+from datasluice.connectors.catalog.udata.probes import SiteVersionGate, UDataVersionError
 from datasluice.connectors.catalog.udata.settings import UDataClientSettings
 from datasluice.connectors.catalog.udata.wire import root_profile as wire
 from datasluice.domain.catalog.auth import EffectivePermissions, UDataCredential
@@ -115,6 +116,25 @@ _TEST_CONTROLLED_SERVICE_NAMES = tuple(spec[0] for spec in _TEST_CONTROLLED_IMAG
 _CONTROLLED_DOCKER_ENDPOINT = "unix:///run/docker.sock"
 _CONTROLLED_PROGRAM_SITE_URL = "http://127.0.0.1:7000/api/1/site/"
 _CONTROLLED_PROGRAM_TIMEOUT_SECONDS = 10
+
+
+def test_gate_does_not_chain_untrusted_transport_errors() -> None:
+    class Transport:
+        def send(self, request: RuntimeRequest) -> RuntimeResponse:
+            raise TransportError("Connection refused by an injected transport at fixture-origin")
+
+        def close(self) -> None:
+            return None
+
+    gate = SiteVersionGate(origin=_ORIGIN, transport=Transport(), ttl_seconds=60)
+    with pytest.raises(CatalogUnavailableError) as raised:
+        gate.require_current(None)
+    cause = raised.value.__cause__
+    assert cause is not None
+    assert cause.__cause__ is None
+    assert cause.__context__ is None
+    assert raised.value.__context__ is None
+    assert "fixture-origin" not in "".join(traceback.format_exception(raised.value))
 
 
 def _controlled_evidence(site_id: str = "site", *, nonce: str = "unit-test-stack") -> Any:
@@ -2001,7 +2021,7 @@ def test_row194_site_tags_csv() -> None:
 
 def test_row195_jsonld_context_decodes_json_without_retaining_raw_bytes() -> None:
     url = f"{_ORIGIN}/api/1/site/context.jsonld"
-    payload = {"@vocab": "http://www.w3.org/ns/dcat#", "title": "dct:title"}
+    payload = {"@vocab": "http://www.w3.org/ns/dcat#", "title": "dct:title", "api_key": "fixture-value"}
     body = json.dumps(payload).encode()
     transport, client = _sync_client(
         _routes(("GET", url, _json_response(200, body, {"Content-Type": "application/ld+json"})))
@@ -2010,6 +2030,9 @@ def test_row195_jsonld_context_decodes_json_without_retaining_raw_bytes() -> Non
         document = client.root_profile.jsonld_context()
 
     assert document.payload["@vocab"] == payload["@vocab"]
+    assert document.payload["api_key"] == "***"
+    assert "fixture-value" not in repr(document)
+    assert "fixture-value" not in json.dumps(document.to_dict())
     assert document.media_type == "application/ld+json"
     assert "body" not in document.to_dict()
     assert transport.requests[-1].url == url
@@ -2416,7 +2439,9 @@ def test_root_profile_models_are_typed_and_immutable() -> None:
 
 def test_root_profile_model_reprs_hide_configuration_values() -> None:
     marker = "sensitive-site-configuration"
-    profile = SiteProfile.from_payload({**_site_body(), "configs": {"marker": marker}})
+    profile = SiteProfile.from_payload(
+        {**_site_body(), "configs": {"api_key": marker}, "portal_extension": {"client_secret": marker}}
+    )
     patch = SitePatchInput(configs={"marker": marker}, settings={"marker": marker})
     result = SiteMutationResult(
         MutationReceipt(
@@ -2430,6 +2455,8 @@ def test_root_profile_model_reprs_hide_configuration_values() -> None:
     assert marker not in repr(profile)
     assert marker not in repr(patch)
     assert marker not in repr(result)
+    assert marker not in json.dumps(profile.to_dict())
+    assert marker not in json.dumps(result.to_dict())
 
 
 def test_normalize_origin_rejects_a_mount_path() -> None:

@@ -4,17 +4,20 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from dataclasses import dataclass
+from typing import TYPE_CHECKING
 
 from datasluice.contracts.catalog.native.udata import UDataResultItem
 from datasluice.domain.catalog.ids import CatalogPlatform
 from datasluice.domain.catalog.models import (
-    NativeRecord,
     PageInfo,
     PlatformMetadata,
     ResultEnvelope,
 )
 from datasluice.domain.catalog.redaction import redact_string
 from datasluice.errors.catalog import CatalogValidationError, NativeCatalogError
+
+if TYPE_CHECKING:
+    from datasluice.connectors.catalog.udata.models.datasets import NativeDatasetRecord
 
 _UDATA_V1_PAGE_ENVELOPE_ACTION = "Verify the deployment serves the stock uData v1 page envelope."
 
@@ -187,7 +190,7 @@ def parse_native_page(payload: object, *, operation: str = _DATASETS_OPERATION_I
 
 def parse_dataset_summary(
     item: Mapping[str, object], *, operation: str = _DATASETS_OPERATION_ID, status_code: int | None = None
-) -> NativeRecord:
+) -> NativeDatasetRecord:
     """Redact credential-bearing fields before the dataset item enters a runtime record.
 
     Preserve all other fields. Use ``to_evidence_dict`` for bounded evidence without field values.

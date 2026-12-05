@@ -191,9 +191,11 @@ class SiteVersionGate:
             response = self._transport.send(request)
         except BudgetExhaustedError:
             raise
-        except Exception as exc:
-            raise self._transport_error() from exc
-        return self._decode_probe(response, deadline)
+        except Exception:
+            pass
+        else:
+            return self._decode_probe(response, deadline)
+        raise self._transport_error()
 
     def _probe_request(self, deadline: DeadlineMonitor | None) -> RuntimeRequest:
         if deadline is not None:
@@ -311,6 +313,8 @@ class AsyncSiteVersionGate(SiteVersionGate):
             response = await self._async_transport.send(request)
         except BudgetExhaustedError:
             raise
-        except Exception as exc:
-            raise self._transport_error() from exc
-        return self._decode_probe(response, deadline)
+        except Exception:
+            pass
+        else:
+            return self._decode_probe(response, deadline)
+        raise self._transport_error()

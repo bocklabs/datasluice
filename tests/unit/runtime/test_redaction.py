@@ -59,6 +59,12 @@ def test_userinfo_credentials_are_masked_in_both_directions() -> None:
     assert redact_string(scrubbed) == scrubbed
 
 
+def test_redaction_handles_encoded_keys_and_userinfo_in_embedded_urls() -> None:
+    value = "Read https://fixture-user@portal.example/data?flag&%74oken=fixture-value#%53ig=fixture-value today."
+    assert contains_credential_content(value)
+    assert redact_string(value) == "Read https://***@portal.example/data?flag&%74oken=***#%53ig=*** today."
+
+
 def test_mapping_recurses_into_benign_keys_without_changing_safe_strings() -> None:
     metadata = {"status": "ready", "details": {"response": {"value": "Bearer aBcDeFgH1234"}}}
 
