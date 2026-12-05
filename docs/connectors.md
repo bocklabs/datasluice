@@ -109,6 +109,8 @@ Do not retain runtime payloads, dataclass conversions, or arbitrary result wrapp
 
 ## uData security contracts
 
+The uData client returns documented redirects as typed results. It rejects unexpected redirects without following them.
+
 Authorization-code exchange requires an `OAuthAuthorizationBinding` and the received callback state.
 Call `binding.token_request(code, state=received_state)`.
 The binding checks the expected state, client, redirect URI, token endpoint, and PKCE verifier.

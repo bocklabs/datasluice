@@ -13,7 +13,6 @@ from datasluice.domain.catalog.models import (
     PageInfo,
     PlatformMetadata,
     ResultEnvelope,
-    redact_record_payload,
 )
 from datasluice.domain.catalog.redaction import redact_string
 from datasluice.errors.catalog import CatalogValidationError, NativeCatalogError
@@ -197,7 +196,7 @@ def parse_dataset_summary(
     Raises:
         CatalogValidationError: When the item omits its identity.
     """
-    from datasluice.connectors.catalog.udata.wire.datasets import _validate_dataset_fields
+    from datasluice.connectors.catalog.udata.wire.datasets import _redact_dataset_payload, _validate_dataset_fields
 
     _validate_dataset_fields(item, operation=operation, detail=False, status_code=status_code)
     identifier = cast("str", item["id"])
@@ -205,7 +204,7 @@ def parse_dataset_summary(
         platform=PLATFORM,
         resource_kind=ResourceKind.DATASET,
         id=CatalogId(platform=PLATFORM, resource_kind=ResourceKind.DATASET, value=identifier),
-        payload=redact_record_payload(item),
+        payload=_redact_dataset_payload(item),
     )
 
 

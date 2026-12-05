@@ -15,7 +15,7 @@ from datasluice.contracts.catalog.protocols import CatalogOperationGuard, Catalo
 from datasluice.domain.catalog.auth import UDataCredential
 from datasluice.domain.catalog.models import NativeRecord
 from datasluice.domain.catalog.resilience import TimeBudget
-from datasluice.errors.catalog import BudgetExhaustedError, CatalogValidationError
+from datasluice.errors.catalog import BudgetExhaustedError, CatalogError, CatalogValidationError
 from datasluice.runtime.transport.base import RuntimeRequest, RuntimeResponse
 from datasluice.runtime.transport.httpx_transport import AsyncHttpxCatalogTransport, HttpxCatalogTransport
 
@@ -121,6 +121,50 @@ def test_sync_tracer_performs_one_anonymous_probe_then_one_dataset_read() -> Non
     assert record.id.value == "abc"
     assert envelope.page is not None
     assert envelope.page.total_items == 1
+
+
+@pytest.mark.parametrize("asynchronous", [False, True])
+@pytest.mark.parametrize("native", [False, True])
+def test_dataset_reads_return_unexpected_redirect_without_following(asynchronous: bool, native: bool) -> None:
+    paths: list[str] = []
+    responses = {
+        "/api/1/site/": httpx.Response(200, content=_site_body()),
+        "/api/1/swagger.json": httpx.Response(
+            200, json={"swagger": "2.0", "basePath": "/api/1", "paths": {"/datasets/": {"get": {}}}}
+        ),
+        "/api/1/datasets/": httpx.Response(307, headers={"Location": "/api/1/other/"}),
+        "/api/1/other/": httpx.Response(200, content=_page_body()),
+    }
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        paths.append(request.url.path)
+        return responses[request.url.path]
+
+    profile = declared_udata_profile()
+    credential = UDataCredential(api_key="fixture-key")
+    origin = "https://example.test"
+
+    async def run_async() -> None:
+        transport = AsyncHttpxCatalogTransport(transport=httpx.MockTransport(handle))
+        async with AsyncUDataClient(transport, profile, origin=origin, credentials=credential) as client:
+            if native:
+                await client.datasets.list()
+            else:
+                await client.datasets_list(*_datasets_operation())
+
+    with pytest.raises(CatalogError, match="unsuccessful HTTP status") as raised:
+        if asynchronous:
+            asyncio.run(run_async())
+        else:
+            transport = HttpxCatalogTransport(transport=httpx.MockTransport(handle))
+            with SyncUDataClient(transport, profile, origin=origin, credentials=credential) as client:
+                if native:
+                    client.datasets.list()
+                else:
+                    client.datasets_list(*_datasets_operation())
+
+    assert raised.value.metadata["status_code"] == 307
+    assert paths == ["/api/1/site/", "/api/1/swagger.json", "/api/1/datasets/"]
 
 
 def test_version_mismatch_blocks_dataset_dispatch_with_typed_remedy() -> None:

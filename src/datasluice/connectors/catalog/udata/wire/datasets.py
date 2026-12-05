@@ -7,6 +7,7 @@ from datetime import datetime
 from typing import TYPE_CHECKING, cast
 from urllib.parse import quote, urlencode
 
+from datasluice._uri import sanitize_uri
 from datasluice.connectors.catalog.udata.mapping import _DATASETS_OPERATION_ID, PLATFORM, parse_native_page
 from datasluice.connectors.catalog.udata.models._segment import path_segment
 from datasluice.connectors.catalog.udata.wire._rdf import RDF_FORMAT_MEDIA_TYPES, validate_format_extension
@@ -16,6 +17,7 @@ from datasluice.connectors.catalog.udata.wire._text_document import (
 )
 from datasluice.domain.catalog.ids import CatalogId, ResourceKind
 from datasluice.domain.catalog.models import MappingRecord, NativeRecord, _freeze_json, redact_record_payload
+from datasluice.domain.catalog.redaction import redact_string
 from datasluice.errors.catalog import CatalogValidationError, NativeCatalogError
 
 if TYPE_CHECKING:
@@ -332,6 +334,16 @@ def _validate_dataset_list(field: str, value: object, *, operation: str) -> None
         raise _invalid_field(field, operation, "a list of objects")
 
 
+def _redact_dataset_payload(payload: Mapping[str, object]) -> dict[str, object]:
+    redacted = redact_record_payload(payload)
+    if "authorization_request_url" in payload:
+        url = payload["authorization_request_url"]
+        redacted["authorization_request_url"] = (
+            redact_string(sanitize_uri(url), bounded=False) if isinstance(url, str) else None
+        )
+    return redacted
+
+
 def _native_dataset(payload: Mapping[str, object]) -> NativeRecord:
     identifier = cast("str", payload["id"])
     known = {key: value for key, value in payload.items() if key in _DATASET_DETAIL_FIELDS}
@@ -340,7 +352,7 @@ def _native_dataset(payload: Mapping[str, object]) -> NativeRecord:
         platform=PLATFORM,
         resource_kind=ResourceKind.DATASET,
         id=CatalogId(platform=PLATFORM, resource_kind=ResourceKind.DATASET, value=identifier),
-        payload=redact_record_payload(known),
+        payload=_redact_dataset_payload(known),
         extensions={"udata.dataset": redact_record_payload(unknown)},
     )
 

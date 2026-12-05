@@ -1625,6 +1625,22 @@ def test_dataset_summary_record_construction_keeps_every_non_credential_field() 
     assert payload == item
 
 
+@pytest.mark.parametrize(
+    ("url", "expected"),
+    [
+        (None, None),
+        ("https://example.test/request-access", "https://example.test/request-access"),
+        ("https://example.test/request-access?sig=fixture-value", "https://example.test/request-access?sig=***"),
+    ],
+)
+def test_dataset_records_preserve_access_request_links_with_credentials_redacted(
+    url: str | None, expected: str | None
+) -> None:
+    item = _dataset_doc() | {"authorization_request_url": url}
+    for parse in (mapping.parse_dataset_summary, wire.parse_dataset_detail):
+        assert parse(item).payload["authorization_request_url"] == expected
+
+
 def test_dataset_page_serialization_redacts_credentials_for_every_listed_record() -> None:
     page = mapping.parse_native_page({"data": [_CREDENTIAL_DATASET_ITEM], "page": 1, "total": 1})
     envelope = mapping.shape_dataset_page(page)

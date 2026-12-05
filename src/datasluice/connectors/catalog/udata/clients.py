@@ -338,11 +338,6 @@ def _dataset_retry_idempotency(
     return _dataset_idempotency(policy, method, files)
 
 
-def _dataset_redirect_policy(redirect_mode: bool, files: tuple[UploadPart, ...]) -> RedirectPolicy:
-    """Return the dataset redirect policy, never following redirects for uploads."""
-    return RedirectPolicy.NO_FOLLOW if redirect_mode or files else RedirectPolicy.FOLLOW
-
-
 def _stream_failure_outcome(error: BaseException) -> str:
     if isinstance(error, asyncio.CancelledError):
         return "cancelled"
@@ -504,6 +499,7 @@ def _page_request(
         url=url,
         headers={},
         body=None,
+        redirect_policy=RedirectPolicy.NO_FOLLOW,
         max_response_bytes=_DATASET_PAGE_MAX_BYTES,
         deadline=deadline,
     )
@@ -1518,7 +1514,6 @@ class _UDataClientCore(metaclass=_ImmutableClientType):
         files: tuple[UploadPart, ...],
         idempotency_policy: IdempotencyPolicy | None,
         max_response_bytes: int | None,
-        overrides: _DatasetCallOverrides,
     ) -> RuntimeRequest:
         deadline.assert_dispatchable(str(owning_id), PLATFORM.value)
         body = self._dataset_body(json_body, form_body, files, owning_id)
@@ -1530,7 +1525,7 @@ class _UDataClientCore(metaclass=_ImmutableClientType):
             ),
             body=body,
             files=files,
-            redirect_policy=_dataset_redirect_policy(overrides.get("redirect_mode", False), files),
+            redirect_policy=RedirectPolicy.NO_FOLLOW,
             max_response_bytes=1_048_576 if max_response_bytes is None else max_response_bytes,
             deadline=deadline,
         )
@@ -2052,7 +2047,6 @@ class SyncUDataClient(_UDataClientCore):
             files=files,
             idempotency_policy=idempotency_policy,
             max_response_bytes=max_response_bytes,
-            overrides=overrides,
         )
         attempt = _RequestAttempt(self, owning_id, self._admit_request(owning_id, request), request)
         send = partial(
@@ -2220,14 +2214,7 @@ class SyncUDataClient(_UDataClientCore):
         effective = self._capabilities.resolve(owning_id, credential_scope=scope)
         self._require_dispatchable(owning_id, effective)
         if credential is not None:
-            request = RuntimeRequest(
-                method=request.method,
-                url=request.url,
-                headers=_auth_headers(credential),
-                body=request.body,
-                max_response_bytes=request.max_response_bytes,
-                deadline=request.deadline,
-            )
+            request = replace(request, headers=_auth_headers(credential))
         deadline.assert_dispatchable(str(owning_id), PLATFORM.value)
         sync_transport = cast("CatalogTransport", self._transport)
         key = _circuit_key(request, self._credentials)
@@ -2496,14 +2483,7 @@ class AsyncUDataClient(_UDataClientCore):
         effective = await self._capabilities.resolve_async(owning_id, credential_scope=scope)
         self._require_dispatchable(owning_id, effective)
         if credential is not None:
-            request = RuntimeRequest(
-                method=request.method,
-                url=request.url,
-                headers=_auth_headers(credential),
-                body=request.body,
-                max_response_bytes=request.max_response_bytes,
-                deadline=request.deadline,
-            )
+            request = replace(request, headers=_auth_headers(credential))
         deadline.assert_dispatchable(str(owning_id), PLATFORM.value)
         async_transport = cast("AsyncCatalogTransport", self._transport)
         key = _circuit_key(request, self._credentials)
@@ -2668,7 +2648,7 @@ class AsyncUDataClient(_UDataClientCore):
             ),
             body=body,
             files=files,
-            redirect_policy=_dataset_redirect_policy(redirect_mode, files),
+            redirect_policy=RedirectPolicy.NO_FOLLOW,
             max_response_bytes=max_response_bytes,
             deadline=deadline,
         )
