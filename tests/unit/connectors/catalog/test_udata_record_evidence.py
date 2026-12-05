@@ -134,3 +134,14 @@ def test_native_page_evidence_excludes_private_pagination_and_deployment_metadat
     serialized = cast("dict[str, dict[str, object]]", record.to_dict()["extensions"])
     assert serialized["udata.dataset"]["long_text"] == "p" * 256
     assert envelope.items[0].payload["title"] == "Private title"
+
+
+def test_lossless_dataset_export_preserves_the_public_access_request_link() -> None:
+    link = f"https://example.test/access?topic={'x' * 300}&flag&q=a%20b"
+    record = datasets.parse_dataset_detail(
+        {"id": "dataset-1", "slug": "weather", "title": "Weather", "authorization_request_url": f"{link}&sig=fixture"}
+    )
+
+    restored = type(record).from_dict(json.loads(json.dumps(record.to_lossless_dict())))
+
+    assert restored.payload["authorization_request_url"] == f"{link}&sig=***"

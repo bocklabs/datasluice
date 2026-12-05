@@ -6,6 +6,7 @@ from dataclasses import dataclass, field
 from itertools import islice
 from typing import ClassVar, cast
 
+from datasluice._uri import sanitize_uri
 from datasluice.domain._json import object_dict
 from datasluice.domain.artifact import _freeze_extensions as _artifact_freeze_extensions
 from datasluice.domain.artifact import _freeze_json as _artifact_freeze_json
@@ -161,6 +162,28 @@ def _structural_scalar(value: object) -> str:
 
 def _serialized_record_payload(value: Mapping[str, object]) -> dict[str, object]:
     return cast("dict[str, object]", _record_projection(value, budget=[_MAX_RECORD_NODES]))
+
+
+def _redact_export_text(value: str) -> str:
+    return redact_string(sanitize_uri(value), bounded=False)
+
+
+def _lossless_record_value(value: object) -> object:
+    if isinstance(value, Mapping):
+        return _lossless_record_payload(value)
+    if isinstance(value, tuple):
+        return [_lossless_record_value(item) for item in value]
+    if isinstance(value, str):
+        return _redact_export_text(value)
+    return value
+
+
+def _lossless_record_payload(payload: Mapping[str, object]) -> dict[str, object]:
+    return {
+        key: _lossless_record_value(_private_masked(key, value))
+        for key, value in payload.items()
+        if _redact_export_text(key) == key
+    }
 
 
 def _record_evidence(kind: str, value: object) -> dict[str, object]:
@@ -448,6 +471,30 @@ class NativeRecord:
             "extensions": _serialized_record_payload(self.extensions),
         }
 
+    def to_lossless_dict(self) -> dict[str, object]:
+        """Export a schema-v1 record with full non-sensitive data.
+
+        Raise DataSluiceError if the identifier cannot be exported without redaction.
+        """
+        if _redact_export_text(self.id.value) != self.id.value:
+            raise _contract_error("native_record.id")
+        payload = _lossless_record_payload(self.payload)
+        if self.platform == CatalogPlatform.UDATA and self.resource_kind == ResourceKind.DATASET:
+            url = self.payload.get("authorization_request_url")
+            if isinstance(url, str):
+                payload["authorization_request_url"] = _redact_export_text(url)
+            elif url is None and "authorization_request_url" in self.payload:
+                payload["authorization_request_url"] = None
+        return {
+            "schema_version": 1,
+            "kind": self.kind,
+            "platform": self.platform.value,
+            "resource_kind": self.resource_kind.value,
+            "id": self.id.to_dict(),
+            "payload": payload,
+            "extensions": _lossless_record_payload(self.extensions),
+        }
+
     def to_evidence_dict(self) -> dict[str, object]:
         """Return bounded structure without identifiers, field names, or scalar values."""
         return _record_evidence("native_record", (self.payload, self.extensions))
@@ -530,6 +577,14 @@ class MappingRecord:
     def to_dict(self) -> dict[str, object]:
         """Return a bounded, redacted copy, not a lossless or value-free evidence export."""
         return {"schema_version": 2, "kind": "mapping_record", "payload": _serialized_record_payload(self.payload)}
+
+    def to_lossless_dict(self) -> dict[str, object]:
+        """Export a schema-v1 record with full non-sensitive data."""
+        return {
+            "schema_version": 1,
+            "kind": self.kind,
+            "payload": _lossless_record_payload(self.payload),
+        }
 
     def to_evidence_dict(self) -> dict[str, object]:
         """Return bounded structure without field names or scalar values."""

@@ -88,6 +88,12 @@ Other family decoders can apply their existing field allowlists or credential re
 Live uData records preserve the full text of non-sensitive values.
 Dataset summaries, details, and suggestions expose portal-specific fields under `record.extensions["udata.dataset"]`.
 
+Use `record.to_lossless_dict()` to export a `NativeRecord` or `MappingRecord` to JSON.
+The schema-v1 export preserves full non-sensitive values, including text, collection entries, and nesting.
+It masks sensitive fields and removes keys that contain credential values.
+It also redacts credentials in dataset access-request links and rejects native identifiers that require redaction.
+Use the record type's `from_dict()` method to reload the decoded JSON.
+
 `NativeRecord.to_dict()` and `MappingRecord.to_dict()` return bounded copies.
 Each payload or extension projection permits at most 256 visited values, eight nesting levels, and 32 entries per container.
 Keys and strings permit at most 256 characters.
@@ -96,7 +102,6 @@ These methods mask credential fields, contact fields, private fields, internal f
 They also remove credential-shaped URL and authorization values from strings and keys.
 They do not identify every form of personal data in free text.
 Serialization does not change the runtime payload.
-Serialized copies are not lossless backups.
 
 Use `record.to_evidence_dict()` for retained fixtures, reports, and review evidence.
 This method records container sizes and JSON types only.
