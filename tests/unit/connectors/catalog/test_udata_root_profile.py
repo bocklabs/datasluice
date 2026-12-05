@@ -1748,8 +1748,8 @@ def test_site_patch_omits_unset_fields_but_retains_explicit_null() -> None:
     assert SitePatchInput().payload() == {}
 
 
-def test_site_data_portal_redirect_is_typed_and_same_origin() -> None:
-    location = f"{_ORIGIN}/api/1/site/catalog.json"
+@pytest.mark.parametrize("location", [f"{_ORIGIN}/api/1/site/catalog.json", "catalog.json"])
+def test_site_data_portal_redirect_is_typed_and_same_origin(location: str) -> None:
     transport, client = _sync_client(
         _routes(
             (
@@ -1836,7 +1836,7 @@ def _assert_csv_export(method_name: str, path: str) -> None:
     url = f"{_ORIGIN}{path}"
     body = b'"id";"title"\n"one";"A"\n'
     transport, client = _sync_client(
-        _routes(("GET", url, _json_response(200, body, {"Content-Type": "text/csv; charset=utf-8"})))
+        _routes(("GET", url, _json_response(200, body, {"Content-Type": 'text/csv; charset="utf-8"'})))
     )
     with client:
         document = getattr(client.root_profile, method_name)()
@@ -2301,7 +2301,7 @@ def test_registered_transport_cannot_be_rebound_to_another_origin(monkeypatch: p
     with client, pytest.raises(CatalogValidationError):
         client.root_profile.set_site(patch, permissions=_PERMISSIONS, mutation_policy=mutation_policy)
 
-    assert [request.method for request in transport.requests] == ["GET", "GET"]
+    assert transport.requests == []
 
 
 def test_injected_transport_remains_available_for_read_only_behavior() -> None:

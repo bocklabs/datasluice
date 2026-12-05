@@ -4,10 +4,9 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from dataclasses import dataclass
-from typing import cast
 
 from datasluice.contracts.catalog.native.udata import UDataResultItem
-from datasluice.domain.catalog.ids import CatalogId, CatalogPlatform, ResourceKind
+from datasluice.domain.catalog.ids import CatalogPlatform
 from datasluice.domain.catalog.models import (
     NativeRecord,
     PageInfo,
@@ -196,16 +195,10 @@ def parse_dataset_summary(
     Raises:
         CatalogValidationError: When the item omits its identity.
     """
-    from datasluice.connectors.catalog.udata.wire.datasets import _redact_dataset_payload, _validate_dataset_fields
+    from datasluice.connectors.catalog.udata.wire.datasets import _native_dataset, _validate_dataset_fields
 
     _validate_dataset_fields(item, operation=operation, detail=False, status_code=status_code)
-    identifier = cast("str", item["id"])
-    return NativeRecord(
-        platform=PLATFORM,
-        resource_kind=ResourceKind.DATASET,
-        id=CatalogId(platform=PLATFORM, resource_kind=ResourceKind.DATASET, value=identifier),
-        payload=_redact_dataset_payload(item),
-    )
+    return _native_dataset(item)
 
 
 def shape_native_page(page: NativePage, records: tuple[UDataResultItem, ...]) -> UDataPageEnvelope:

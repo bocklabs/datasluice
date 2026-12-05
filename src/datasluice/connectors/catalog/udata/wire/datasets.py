@@ -17,7 +17,7 @@ from datasluice.connectors.catalog.udata.wire._text_document import (
 )
 from datasluice.domain.catalog.ids import CatalogId, ResourceKind
 from datasluice.domain.catalog.models import MappingRecord, NativeRecord, _freeze_json, redact_record_payload
-from datasluice.domain.catalog.redaction import redact_string
+from datasluice.domain.catalog.redaction import contains_credential_content, redact_string
 from datasluice.errors.catalog import CatalogValidationError, NativeCatalogError
 
 if TYPE_CHECKING:
@@ -88,6 +88,9 @@ _DATASET_STRING_FIELDS = frozenset(
     }
 )
 _DATASET_BOOLEAN_FIELDS = frozenset({"private", "featured"})
+_DATASET_DATE_FIELDS = frozenset(
+    {"created_at", "last_modified", "last_update", "deleted", "archived", "frequency_date"}
+)
 _DATASET_MAPPING_FIELDS = frozenset(
     {
         "organization",
@@ -288,6 +291,8 @@ def _validate_required_dataset_fields(payload: Mapping[str, object], *, operatio
         value = payload.get(field)
         if not isinstance(value, str) or not value:
             raise _invalid_field(field, operation, "a non-empty string")
+    if contains_credential_content(payload["id"]):
+        raise _invalid_field("id", operation, "an identifier without credential content")
 
 
 def _validate_dataset_field(field: str, value: object, *, operation: str) -> None:
@@ -304,15 +309,19 @@ def _validate_dataset_field(field: str, value: object, *, operation: str) -> Non
 
 
 def _validate_dataset_optional_string(field: str, value: object, *, operation: str) -> None:
-    if value is not None and (not isinstance(value, str) or not value):
+    if value is None:
+        return
+    if not isinstance(value, str) or (not value and field not in {"acronym", "description", "description_short"}):
         raise _invalid_field(field, operation, "a non-empty string or null")
-    if field in {"created_at", "last_modified"} and isinstance(value, str):
-        try:
-            datetime.fromisoformat(value)
+    if field not in _DATASET_DATE_FIELDS:
+        return
+    try:
+        parsed = datetime.fromisoformat(value)
+        if parsed.utcoffset() is not None or (field == "frequency_date" and value == parsed.date().isoformat()):
             return
-        except ValueError:
-            pass
-        raise _invalid_field(field, operation, "an ISO date-time string or null")
+    except ValueError:
+        pass
+    raise _invalid_field(field, operation, "an ISO 8601 timestamp with a timezone")
 
 
 def _validate_dataset_boolean(field: str, value: object, *, operation: str) -> None:
@@ -493,25 +502,8 @@ def parse_suggestions(
                     platform=PLATFORM.value,
                     safe_action=_PINNED_SOURCE_ORACLE_ACTION,
                 )
-            records.append(
-                NativeRecord(
-                    platform=PLATFORM,
-                    resource_kind=ResourceKind.DATASET,
-                    id=CatalogId(
-                        platform=PLATFORM,
-                        resource_kind=ResourceKind.DATASET,
-                        value=_required_id(item.get("id"), operation=operation),
-                    ),
-                    payload=redact_record_payload(
-                        {key: value for key, value in item.items() if key in _DATASET_DETAIL_FIELDS}
-                    ),
-                    extensions={
-                        "udata.dataset": redact_record_payload(
-                            {key: value for key, value in item.items() if key not in _DATASET_DETAIL_FIELDS}
-                        )
-                    },
-                )
-            )
+            _required_id(item.get("id"), operation=operation)
+            records.append(_native_dataset(item))
         return tuple(records)
     except RecursionError:
         pass
@@ -620,7 +612,8 @@ def parse_dataset_followers(payload: object, *, status_code: int | None = None) 
         if "follower" in item and item["follower"] is not None and not isinstance(item["follower"], Mapping):
             raise _invalid_field("follower", operation, "an object or null")
     try:
-        return MappingRecord(payload)
+        _validate_json_value(payload, operation=operation, path="followers page")
+        return MappingRecord(redact_record_payload(payload))
     except RecursionError:
         pass
     raise _dataset_nesting_error(operation, status_code)

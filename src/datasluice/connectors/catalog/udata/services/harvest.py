@@ -565,7 +565,7 @@ class SyncHarvestService(SyncCatalogService):
                 HARVEST_OPERATION, preview.confirmation_target, policy, destructive=preview.destructive
             )
             _require_mutation_permission(
-                self._client._resolved_credential(), HARVEST_OPERATION, permissions, admin=True
+                self._client._resolved_credential(HARVEST_OPERATION), HARVEST_OPERATION, permissions, admin=True
             )
         except SETTLEMENT_ERRORS as error:
             _attach(error, _plan_receipt(policy, action, preview.confirmation_target, "rejected", _error_status(error)))
@@ -593,7 +593,7 @@ class SyncHarvestService(SyncCatalogService):
             json_body=body,
             permissions=permissions,
             credential=_require_mutation_permission(
-                self._client._resolved_credential(), HARVEST_OPERATION, permissions, admin=True
+                self._client._resolved_credential(HARVEST_OPERATION), HARVEST_OPERATION, permissions, admin=True
             ),
             max_response_bytes=_MAX_HARVEST_READ_BYTES,
             deadline=deadline,
@@ -603,7 +603,7 @@ class SyncHarvestService(SyncCatalogService):
         """Run one harvest write behind explicit admin permission evidence."""
         return _dataset_mutate(
             self._client._dataset_call,
-            self._client._resolved_credential(),
+            self._client._resolved_credential(HARVEST_OPERATION),
             permissions,
             policy,
             HARVEST_OPERATION,
@@ -861,7 +861,7 @@ class AsyncHarvestService(AsyncCatalogService):
         self, action: str, source_id: str, permissions: Permissions, policy: Policy
     ) -> MutationReceipt:
         """Settle one bulk item into a per-item receipt without raising."""
-        credential = await self._client._resolved_credential_async()
+        credential = await self._client._resolved_credential_async(HARVEST_OPERATION)
         try:
             result = await _mutation_async(
                 source_id,
@@ -896,7 +896,10 @@ class AsyncHarvestService(AsyncCatalogService):
                 HARVEST_OPERATION, preview.confirmation_target, policy, destructive=preview.destructive
             )
             _require_mutation_permission(
-                await self._client._resolved_credential_async(), HARVEST_OPERATION, permissions, admin=True
+                await self._client._resolved_credential_async(HARVEST_OPERATION),
+                HARVEST_OPERATION,
+                permissions,
+                admin=True,
             )
         except ASYNC_SETTLEMENT_ERRORS as error:
             _attach(error, _plan_receipt(policy, action, preview.confirmation_target, "rejected", _error_status(error)))
@@ -924,7 +927,10 @@ class AsyncHarvestService(AsyncCatalogService):
             json_body=body,
             permissions=permissions,
             credential=_require_mutation_permission(
-                await self._client._resolved_credential_async(), HARVEST_OPERATION, permissions, admin=True
+                await self._client._resolved_credential_async(HARVEST_OPERATION),
+                HARVEST_OPERATION,
+                permissions,
+                admin=True,
             ),
             max_response_bytes=_MAX_HARVEST_READ_BYTES,
             deadline=deadline,
@@ -934,7 +940,7 @@ class AsyncHarvestService(AsyncCatalogService):
         """Run one harvest write behind explicit admin permission evidence."""
         return await _dataset_mutate(
             self._client._dataset_call_async,
-            await self._client._resolved_credential_async(),
+            await self._client._resolved_credential_async(HARVEST_OPERATION),
             permissions,
             policy,
             HARVEST_OPERATION,

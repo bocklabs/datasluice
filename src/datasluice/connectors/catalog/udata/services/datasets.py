@@ -249,7 +249,7 @@ def _sync_create_dispatch(
     permissions: EffectivePermissions,
     mutation_policy: MutationPolicy | None,
 ) -> tuple[int, object, object]:
-    resolved = _require_mutation_permission(client._resolved_credential(), operation, permissions)
+    resolved = _require_mutation_permission(client._resolved_credential(operation), operation, permissions)
     _enforce_mutation_policy(operation, client_input.title, mutation_policy)
     method, path, _, body = wire.create_request(client_input)
     return client._dataset_call(
@@ -272,7 +272,7 @@ def _sync_update_dispatch(
     mutation_policy: MutationPolicy | None,
 ) -> tuple[int, object, object]:
     identifier = wire._required_id(dataset_id, operation=operation)
-    resolved = _require_mutation_permission(client._resolved_credential(), operation, permissions)
+    resolved = _require_mutation_permission(client._resolved_credential(operation), operation, permissions)
     _enforce_mutation_policy(operation, identifier, mutation_policy)
     method, path, _, body = wire.update_request(identifier, client_input)
     return client._dataset_call(
@@ -295,7 +295,7 @@ def _sync_delete_dispatch(
     operation: str,
 ) -> tuple[int, object, object]:
     identifier = wire._required_id(dataset_id, operation=operation)
-    resolved = _require_mutation_permission(client._resolved_credential(), operation, permissions)
+    resolved = _require_mutation_permission(client._resolved_credential(operation), operation, permissions)
     _enforce_mutation_policy(operation, identifier, mutation_policy, destructive=True)
     method, path, _, body = wire.delete_request(identifier, options)
     return client._dataset_call(
@@ -319,7 +319,7 @@ def _sync_feature_dispatch(
     featured: bool,
 ) -> tuple[int, object, object]:
     identifier = wire._required_id(dataset_id, operation=operation)
-    resolved = _require_mutation_permission(client._resolved_credential(), operation, permissions, admin=True)
+    resolved = _require_mutation_permission(client._resolved_credential(operation), operation, permissions, admin=True)
     _enforce_mutation_policy(operation, identifier, mutation_policy, destructive=not featured)
     method, path, _, body = wire.featured_request(identifier, featured)
     return client._dataset_call(
@@ -345,7 +345,7 @@ def _sync_follower_dispatch(
     method, path, _, _ = (
         wire.follow_dataset_request(dataset_id) if following else wire.unfollow_dataset_request(dataset_id)
     )
-    resolved = _require_mutation_permission(client._resolved_credential(), operation, permissions)
+    resolved = _require_mutation_permission(client._resolved_credential(operation), operation, permissions)
     _enforce_mutation_policy(operation, dataset_id, mutation_policy, destructive=not following)
     return client._dataset_call(
         method=method,
@@ -366,7 +366,7 @@ def _sync_extras_update_dispatch(
     mutation_policy: MutationPolicy | None,
 ) -> tuple[int, object, object]:
     identifier = wire._required_id(dataset_id, operation=operation)
-    resolved = _require_mutation_permission(client._resolved_credential(), operation, permissions)
+    resolved = _require_mutation_permission(client._resolved_credential(operation), operation, permissions)
     _enforce_mutation_policy(
         operation, identifier, mutation_policy, destructive=any(value is None for value in client_input.values.values())
     )
@@ -391,7 +391,7 @@ def _sync_extras_delete_dispatch(
     mutation_policy: MutationPolicy | None,
 ) -> tuple[int, object, object]:
     identifier = wire._required_id(dataset_id, operation=operation)
-    resolved = _require_mutation_permission(client._resolved_credential(), operation, permissions)
+    resolved = _require_mutation_permission(client._resolved_credential(operation), operation, permissions)
     _enforce_mutation_policy(operation, identifier, mutation_policy, destructive=True)
     method, path, _, body = wire.v2_extras_delete_request(identifier, client_input)
     return client._dataset_call(
@@ -412,7 +412,7 @@ async def _async_create_dispatch(
     permissions: EffectivePermissions,
     mutation_policy: MutationPolicy | None,
 ) -> tuple[int, object, object]:
-    resolved = await client._resolved_credential_async()
+    resolved = await client._resolved_credential_async(operation)
     _require_mutation_permission(resolved, operation, permissions)
     _enforce_mutation_policy(operation, client_input.title, mutation_policy)
     method, path, _, body = wire.create_request(client_input)
@@ -436,7 +436,7 @@ async def _async_update_dispatch(
     mutation_policy: MutationPolicy | None,
 ) -> tuple[int, object, object]:
     identifier = wire._required_id(dataset_id, operation=operation)
-    resolved = await client._resolved_credential_async()
+    resolved = await client._resolved_credential_async(operation)
     _require_mutation_permission(resolved, operation, permissions)
     _enforce_mutation_policy(operation, identifier, mutation_policy)
     method, path, _, body = wire.update_request(identifier, client_input)
@@ -460,7 +460,7 @@ async def _async_delete_dispatch(
     operation: str,
 ) -> tuple[int, object, object]:
     identifier = wire._required_id(dataset_id, operation=operation)
-    resolved = await client._resolved_credential_async()
+    resolved = await client._resolved_credential_async(operation)
     _require_mutation_permission(resolved, operation, permissions)
     _enforce_mutation_policy(operation, identifier, mutation_policy, destructive=True)
     method, path, _, body = wire.delete_request(identifier, options)
@@ -485,7 +485,7 @@ async def _async_feature_dispatch(
     featured: bool,
 ) -> tuple[int, object, object]:
     identifier = wire._required_id(dataset_id, operation=operation)
-    resolved = await client._resolved_credential_async()
+    resolved = await client._resolved_credential_async(operation)
     _require_mutation_permission(resolved, operation, permissions, admin=True)
     _enforce_mutation_policy(operation, identifier, mutation_policy, destructive=not featured)
     method, path, _, body = wire.featured_request(identifier, featured)
@@ -512,7 +512,7 @@ async def _async_follower_dispatch(
     method, path, _, _ = (
         wire.follow_dataset_request(dataset_id) if following else wire.unfollow_dataset_request(dataset_id)
     )
-    resolved = await client._resolved_credential_async()
+    resolved = await client._resolved_credential_async(operation)
     _require_mutation_permission(resolved, operation, permissions)
     _enforce_mutation_policy(operation, dataset_id, mutation_policy, destructive=not following)
     return await client._dataset_call_async(
@@ -534,7 +534,7 @@ async def _async_extras_update_dispatch(
     mutation_policy: MutationPolicy | None,
 ) -> tuple[int, object, object]:
     identifier = wire._required_id(dataset_id, operation=operation)
-    resolved = await client._resolved_credential_async()
+    resolved = await client._resolved_credential_async(operation)
     _require_mutation_permission(resolved, operation, permissions)
     _enforce_mutation_policy(
         operation, identifier, mutation_policy, destructive=any(value is None for value in client_input.values.values())
@@ -560,7 +560,7 @@ async def _async_extras_delete_dispatch(
     mutation_policy: MutationPolicy | None,
 ) -> tuple[int, object, object]:
     identifier = wire._required_id(dataset_id, operation=operation)
-    resolved = await client._resolved_credential_async()
+    resolved = await client._resolved_credential_async(operation)
     _require_mutation_permission(resolved, operation, permissions)
     _enforce_mutation_policy(operation, identifier, mutation_policy, destructive=True)
     method, path, _, body = wire.v2_extras_delete_request(identifier, client_input)

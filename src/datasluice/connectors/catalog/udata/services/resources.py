@@ -590,7 +590,9 @@ class SyncResourcesService:
         self, method: str, path: str, body: object, permissions: Permissions, policy: Policy
     ) -> tuple[int, object, object]:
         capability_operation = _dispatch_operation(policy)
-        resolved = _require_mutation_permission(self._client._resolved_credential(), capability_operation, permissions)
+        resolved = _require_mutation_permission(
+            self._client._resolved_credential(capability_operation), capability_operation, permissions
+        )
         return self._client._dataset_call(
             method=method,
             path=path,
@@ -611,7 +613,9 @@ class SyncResourcesService:
         policy: Policy,
     ) -> tuple[int, object, object]:
         capability_operation = _dispatch_operation(policy)
-        resolved = _require_mutation_permission(self._client._resolved_credential(), capability_operation, permissions)
+        resolved = _require_mutation_permission(
+            self._client._resolved_credential(capability_operation), capability_operation, permissions
+        )
         return self._client._dataset_call(
             method=method,
             path=path,
@@ -1056,7 +1060,7 @@ class AsyncResourcesService:
     ) -> tuple[int, object, object]:
         capability_operation = _dispatch_operation(policy)
         resolved = _require_mutation_permission(
-            await self._client._resolved_credential_async(), capability_operation, permissions
+            await self._client._resolved_credential_async(capability_operation), capability_operation, permissions
         )
         return await self._client._dataset_call_async(
             method=method,
@@ -1079,7 +1083,7 @@ class AsyncResourcesService:
     ) -> tuple[int, object, object]:
         capability_operation = _dispatch_operation(policy)
         resolved = _require_mutation_permission(
-            await self._client._resolved_credential_async(), capability_operation, permissions
+            await self._client._resolved_credential_async(capability_operation), capability_operation, permissions
         )
         return await self._client._dataset_call_async(
             method=method,

@@ -364,6 +364,23 @@ class AsyncSurfaceTransport:
         await self.router.aclose()
 
 
+def test_close_during_swagger_admission_prevents_the_pending_read() -> None:
+    class ClosingSurfaceTransport(AsyncSurfaceTransport):
+        async def send(self, request: RuntimeRequest) -> RuntimeResponse:
+            response = await super().send(request)
+            if request.url.endswith("/swagger.json"):
+                await client.aclose()
+            return response
+
+    transport = ClosingSurfaceTransport(
+        RuntimeResponse(200, {}, b'{"swagger":"2.0","basePath":"/api/1","paths":{"/datasets/":{"get":{}}}}')
+    )
+    client = AsyncUDataClient(transport, declared_udata_profile(), origin="http://127.0.0.1:5640", owns_transport=False)
+    with pytest.raises(RuntimeError, match="client is closed"):
+        asyncio.run(client.datasets_list(*_datasets_operation()))
+    assert [request.url.rsplit("/", 1)[-1] for request in transport.router.requests] == ["", "swagger.json"]
+
+
 @pytest.mark.parametrize("entry", ["detail", "site", "stream", "redirect", "v2"])
 def test_async_native_entry_points_share_route_admission(entry: str) -> None:
     response = (

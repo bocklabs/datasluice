@@ -24,7 +24,7 @@ from datasluice.connectors.catalog.udata.settlement import ASYNC_SETTLEMENT_ERRO
 from datasluice.connectors.catalog.udata.wire import taxonomies as wire
 from datasluice.domain.catalog.auth import EffectivePermissions
 from datasluice.domain.catalog.ids import ResourceKind
-from datasluice.domain.catalog.models import MappingRecord
+from datasluice.domain.catalog.models import MappingRecord, redact_record_payload
 from datasluice.domain.catalog.receipts import MutationReceipt
 from datasluice.domain.catalog.safety import MutationPolicy
 from datasluice.errors.catalog import NativeCatalogError
@@ -106,7 +106,7 @@ def _dataset_upload[R](
 
 
 def _mutation_record(payload: object) -> MappingRecord | None:
-    return MappingRecord(payload) if isinstance(payload, Mapping) and payload else None
+    return MappingRecord(redact_record_payload(payload)) if isinstance(payload, Mapping) and payload else None
 
 
 def _kind_receipt(
@@ -256,7 +256,7 @@ class SyncCatalogService:
     def _mutate(self, request: Request, permissions: Permissions, policy: Policy, operation: str) -> Response:
         return _dataset_mutate(
             self._client._dataset_call,
-            self._client._resolved_credential(),
+            self._client._resolved_credential(operation),
             permissions,
             policy,
             operation,
@@ -268,7 +268,7 @@ class SyncCatalogService:
         method, path, headers, upload = request
         return _dataset_upload(
             self._client._dataset_call,
-            self._client._resolved_credential(),
+            self._client._resolved_credential(operation),
             permissions,
             policy,
             operation,
@@ -280,7 +280,7 @@ class SyncCatalogService:
     def _admin_mutate(self, request: Request, permissions: Permissions, policy: Policy, operation: str) -> Response:
         return _dataset_mutate(
             self._client._dataset_call,
-            self._client._resolved_credential(),
+            self._client._resolved_credential(operation),
             permissions,
             policy,
             operation,
@@ -299,7 +299,7 @@ class AsyncCatalogService:
     async def _mutate(self, request: Request, permissions: Permissions, policy: Policy, operation: str) -> Response:
         return await _dataset_mutate(
             self._client._dataset_call_async,
-            await self._client._resolved_credential_async(),
+            await self._client._resolved_credential_async(operation),
             permissions,
             policy,
             operation,
@@ -313,7 +313,7 @@ class AsyncCatalogService:
         method, path, headers, upload = request
         return await _dataset_upload(
             self._client._dataset_call_async,
-            await self._client._resolved_credential_async(),
+            await self._client._resolved_credential_async(operation),
             permissions,
             policy,
             operation,
@@ -327,7 +327,7 @@ class AsyncCatalogService:
     ) -> Response:
         return await _dataset_mutate(
             self._client._dataset_call_async,
-            await self._client._resolved_credential_async(),
+            await self._client._resolved_credential_async(operation),
             permissions,
             policy,
             operation,

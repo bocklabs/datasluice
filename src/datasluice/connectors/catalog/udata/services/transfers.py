@@ -160,7 +160,9 @@ class SyncTransfersService(SyncCatalogService):
             headers=headers,
             json_body=body,
             permissions=permissions,
-            credential=_require_mutation_permission(self._client._resolved_credential(), operation, permissions),
+            credential=_require_mutation_permission(
+                self._client._resolved_credential(operation), operation, permissions
+            ),
             max_response_bytes=_MAX_TRANSFER_READ_BYTES,
         )
 
@@ -168,7 +170,7 @@ class SyncTransfersService(SyncCatalogService):
         return _guarded(
             lambda: _dataset_mutate(
                 self._client._dataset_call,
-                self._client._resolved_credential(),
+                self._client._resolved_credential(operation),
                 permissions,
                 policy,
                 operation,
@@ -239,13 +241,13 @@ class AsyncTransfersService(AsyncCatalogService):
             json_body=body,
             permissions=permissions,
             credential=_require_mutation_permission(
-                await self._client._resolved_credential_async(), operation, permissions
+                await self._client._resolved_credential_async(operation), operation, permissions
             ),
             max_response_bytes=_MAX_TRANSFER_READ_BYTES,
         )
 
     async def _mutate(self, request: Request, permissions: Permissions, policy: Policy, operation: str) -> Response:
-        credential = await self._client._resolved_credential_async()
+        credential = await self._client._resolved_credential_async(operation)
         return await _guarded_async(
             lambda: _dataset_mutate(
                 self._client._dataset_call_async, credential, permissions, policy, operation, request

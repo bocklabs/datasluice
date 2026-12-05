@@ -153,6 +153,7 @@ def test_dataset_follower_query_reuses_the_existing_stock_follow_parser() -> Non
 @pytest.mark.parametrize("mode", ["sync", "async"])
 def test_dataset_follower_read_preserves_the_native_page_without_dataset_decoding(mode: str) -> None:
     payload = _page()
+    payload["data"] = [{"id": "follow-id", "follower": {"id": "user-id", "api_key": "fixture-value"}}]
     transport = _transport(mode, {("GET", ORIGIN + PATH + "?page=2&page_size=5&user=user-id"): payload})
     result = _invoke(
         mode,
@@ -162,7 +163,10 @@ def test_dataset_follower_read_preserves_the_native_page_without_dataset_decodin
         query=DatasetFollowersQuery(page=2, page_size=5, user="user-id"),
     )
     assert isinstance(result, MappingRecord)
-    assert result.to_dict()["payload"] == payload
+    assert result.payload["data"] == ({"id": "follow-id", "follower": {"id": "user-id", "api_key": "***"}},)
+    assert result.to_dict()["payload"] == payload | {
+        "data": [{"id": "follow-id", "follower": {"id": "user-id", "api_key": "***"}}]
+    }
     request = transport.requests[-1]
     assert request.body is None
     assert request.files == ()
@@ -349,13 +353,25 @@ def test_dataset_follower_http_errors_keep_the_failed_receipt(mode: str, method:
 @pytest.mark.parametrize("mode", ["sync", "async"])
 @pytest.mark.parametrize("method", ["follow_dataset", "unfollow_dataset"])
 def test_dataset_followers_refuse_public_mutations(mode: str, method: str) -> None:
+    class UnexpectedCredentialProvider:
+        def resolve(self) -> UDataCredential:
+            pytest.fail("The public-origin guard must run before credential resolution.")
+
     operation = FOLLOW if method == "follow_dataset" else UNFOLLOW
     public_origin = "https://example.org"
     transport = _transport(mode, {("GET", public_origin + "/api/1/site/"): {"version": "17.6.0"}})
     mutation_policy = _policy(operation)
     with pytest.raises(CatalogValidationError) as raised:
-        _invoke(mode, transport, method, origin=public_origin, permissions=PERMISSIONS, mutation_policy=mutation_policy)
-    assert all(request.method == "GET" for request in transport.requests)
+        _invoke(
+            mode,
+            transport,
+            method,
+            credentials=UnexpectedCredentialProvider(),
+            origin=public_origin,
+            permissions=PERMISSIONS,
+            mutation_policy=mutation_policy,
+        )
+    assert not transport.requests
     assert _receipt(raised.value).outcome == "rejected"
 
 

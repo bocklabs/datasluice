@@ -86,6 +86,7 @@ They can contain personal data, private content, and credentials from the deploy
 The dataset summary mapper redacts credential-bearing fields before it returns the record.
 Other family decoders can apply their existing field allowlists or credential redaction.
 Live uData records preserve the full text of non-sensitive values.
+Dataset summaries, details, and suggestions expose portal-specific fields under `record.extensions["udata.dataset"]`.
 
 `NativeRecord.to_dict()` and `MappingRecord.to_dict()` return bounded copies.
 Each payload or extension projection permits at most 256 visited values, eight nesting levels, and 32 entries per container.

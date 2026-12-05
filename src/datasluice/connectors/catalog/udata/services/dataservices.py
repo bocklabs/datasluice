@@ -86,7 +86,7 @@ class SyncDataservicesService(SyncCatalogService):
         """
         return _dataset_mutate(
             self._client._dataset_call,
-            self._client._resolved_credential(),
+            self._client._resolved_credential(operation),
             permissions,
             policy,
             operation,
@@ -323,7 +323,7 @@ class AsyncDataservicesService(AsyncCatalogService):
         """Run one guarded mutation, requiring the admin role for the featured routes."""
         return await _dataset_mutate(
             self._client._dataset_call_async,
-            await self._client._resolved_credential_async(),
+            await self._client._resolved_credential_async(operation),
             permissions,
             policy,
             operation,

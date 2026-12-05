@@ -1419,12 +1419,14 @@ class _UDataClientCore(metaclass=_ImmutableClientType):
         """Expose the underlying transport as the public introspection seam."""
         return self._transport
 
-    def _resolved_credential(self) -> object | None:
+    def _resolved_credential(self, operation: str) -> object | None:
         """Resolve the current credential once for pre-dispatch validation."""
+        self._require_route_operation(_operation_id_from(operation))
         return _refreshed_credential(self._credentials)
 
-    async def _resolved_credential_async(self) -> object | None:
+    async def _resolved_credential_async(self, operation: str) -> object | None:
         """Resolve the current credential asynchronously for pre-dispatch validation."""
+        self._require_route_operation(_operation_id_from(operation))
         return await _refreshed_credential_async(self._credentials)
 
     def _require_route_operation(self, owning_id: OperationId) -> None:
@@ -1639,6 +1641,18 @@ class _UDataClientCore(metaclass=_ImmutableClientType):
             safe_action=_CATALOG_CIRCUIT_RETRY_ACTION,
         )
 
+    @staticmethod
+    def _require_response_size(
+        owning_id: OperationId, response: RuntimeResponse, max_response_bytes: int | None
+    ) -> None:
+        if max_response_bytes is not None and len(response.body) > max_response_bytes:
+            raise NativeCatalogError(
+                "Catalog operation returned a response larger than its configured byte limit.",
+                operation=str(owning_id),
+                platform=PLATFORM.value,
+                status_code=response.status_code,
+            )
+
     def _decode_dataset_response(
         self,
         owning_id: OperationId,
@@ -1658,13 +1672,7 @@ class _UDataClientCore(metaclass=_ImmutableClientType):
             credential_scope=credential_scope,
             accept_status=accept_status,
         )
-        if max_response_bytes is not None and len(response.body) > max_response_bytes:
-            raise NativeCatalogError(
-                "Catalog operation returned a response larger than its configured byte limit.",
-                operation=str(owning_id),
-                platform=PLATFORM.value,
-                status_code=response.status_code,
-            )
+        self._require_response_size(owning_id, response, max_response_bytes)
         if redirect_mode and response.status_code in {301, 302, 303, 307, 308}:
             status_code, response_headers = _decode_redirect_response(owning_id, response)
             return status_code, response_headers, response
@@ -1790,6 +1798,7 @@ class _UDataClientCore(metaclass=_ImmutableClientType):
                     retry_after=response.retry_after,
                 )
             )
+        self._require_response_size(owning_id, response, _DATASET_PAGE_MAX_BYTES)
         try:
             payload = json.loads(response.body, parse_constant=_reject_nonfinite_json, parse_float=_finite_json_float)
             return shape_dataset_page(
@@ -1980,6 +1989,8 @@ class SyncUDataClient(_UDataClientCore):
     ) -> None:
         observed = self._require_site_version(deadline=deadline)
         self._route_gate.require(method, path, str(owning_id), observed.version, deadline)
+        if self._closed:
+            raise RuntimeError(_SYNC_UDATA_CLIENT_CLOSED)
 
     def datasets_list(
         self, operation: CatalogOperationRequest, guard: CatalogOperationGuard
@@ -2449,6 +2460,8 @@ class AsyncUDataClient(_UDataClientCore):
     ) -> None:
         observed = await self.site_version(deadline=deadline)
         await self._route_gate.require_async(method, path, str(owning_id), observed.version, deadline)
+        if self._closed:
+            raise RuntimeError(_ASYNC_UDATA_CLIENT_CLOSED)
 
     async def datasets_list(
         self, operation: CatalogOperationRequest, guard: CatalogOperationGuard

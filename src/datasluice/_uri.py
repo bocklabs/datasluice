@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import ipaddress
 import socket
-from urllib.parse import SplitResult, parse_qsl, urlencode, urlsplit, urlunsplit
+from urllib.parse import SplitResult, unquote_plus, urlsplit, urlunsplit
 
 _SENSITIVE_QUERY_KEYS = frozenset(
     {
@@ -45,18 +45,13 @@ def _netloc_without_userinfo(parts: SplitResult) -> str:
 
 
 def _redacted_query(query: str) -> str:
-    """Return *query* re-encoded with every sensitive parameter value replaced."""
-    if not query:
-        return ""
-    try:
-        pairs = parse_qsl(query, keep_blank_values=True)
-    except ValueError:
-        return ""
-    return urlencode(
-        [(name, _REDACTED if name.lower() in _SENSITIVE_QUERY_KEYS else value) for name, value in pairs],
-        doseq=True,
-        safe="*",
-    )
+    sanitized = []
+    for parameter in query.split("&"):
+        key, separator, _ = parameter.partition("=")
+        if separator and unquote_plus(key).lower() in _SENSITIVE_QUERY_KEYS:
+            parameter = f"{key}={_REDACTED}"
+        sanitized.append(parameter)
+    return "&".join(sanitized)
 
 
 def sanitize_uri(uri: str) -> str:
@@ -76,9 +71,14 @@ def sanitize_uri(uri: str) -> str:
         return uri
     if not parts.scheme:
         return uri
-    return urlunsplit(
-        (parts.scheme, _netloc_without_userinfo(parts), parts.path, _redacted_query(parts.query), parts.fragment)
-    )
+    query = _redacted_query(parts.query)
+    if "@" in parts.netloc:
+        return urlunsplit((parts.scheme, _netloc_without_userinfo(parts), parts.path, query, parts.fragment))
+    if query == parts.query:
+        return uri
+    before_query, separator, after_query = uri.partition("?")
+    _, fragment_separator, fragment = after_query.partition("#")
+    return f"{before_query}{separator}{query}{fragment_separator}{fragment}"
 
 
 def validate_http_target(value: object, *, allow_private: bool = False, resolve: bool = False) -> str:

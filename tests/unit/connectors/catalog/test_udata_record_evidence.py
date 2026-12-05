@@ -106,9 +106,9 @@ def test_native_dataset_and_organization_evidence_excludes_payload_and_extension
         assert "private" not in json.dumps(record.to_evidence_dict()).lower()
         assert "custom_extension_name" not in json.dumps(record.to_evidence_dict())
     expected_link = f"{description}https://example.test/data?access_token=***{trailing_text}"
-    assert records[0].payload["long_link"] == expected_link
-    detail_extensions = cast("Mapping[str, object]", records[1].extensions["udata.dataset"])
-    assert detail_extensions["long_link"] == expected_link
+    for record in records[:2]:
+        dataset_extensions = cast("Mapping[str, object]", record.extensions["udata.dataset"])
+        assert dataset_extensions["long_link"] == expected_link
 
 
 def test_native_page_evidence_excludes_private_pagination_and_deployment_metadata() -> None:
@@ -130,7 +130,7 @@ def test_native_page_evidence_excludes_private_pagination_and_deployment_metadat
     assert "private" not in json.dumps(evidence)
     assert envelope.native_page.next_page == f"{link}***"
     record = envelope.items[0]
-    assert record.payload["long_text"] == payload["long_text"]
-    serialized = cast("dict[str, object]", record.to_dict()["payload"])
-    assert serialized["long_text"] == "p" * 256
+    assert cast("Mapping[str, object]", record.extensions["udata.dataset"])["long_text"] == payload["long_text"]
+    serialized = cast("dict[str, dict[str, object]]", record.to_dict()["extensions"])
+    assert serialized["udata.dataset"]["long_text"] == "p" * 256
     assert envelope.items[0].payload["title"] == "Private title"

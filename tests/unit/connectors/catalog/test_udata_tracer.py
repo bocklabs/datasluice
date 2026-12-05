@@ -15,7 +15,7 @@ from datasluice.contracts.catalog.protocols import CatalogOperationGuard, Catalo
 from datasluice.domain.catalog.auth import UDataCredential
 from datasluice.domain.catalog.models import NativeRecord
 from datasluice.domain.catalog.resilience import TimeBudget
-from datasluice.errors.catalog import BudgetExhaustedError, CatalogError, CatalogValidationError
+from datasluice.errors.catalog import BudgetExhaustedError, CatalogError, CatalogValidationError, NativeCatalogError
 from datasluice.runtime.transport.base import RuntimeRequest, RuntimeResponse
 from datasluice.runtime.transport.httpx_transport import AsyncHttpxCatalogTransport, HttpxCatalogTransport
 
@@ -165,6 +165,23 @@ def test_dataset_reads_return_unexpected_redirect_without_following(asynchronous
 
     assert raised.value.metadata["status_code"] == 307
     assert paths == ["/api/1/site/", "/api/1/swagger.json", "/api/1/datasets/"]
+
+
+def test_tracer_rejects_an_oversized_page_from_an_injected_transport() -> None:
+    class OversizedPageTransport(RecordingTransport):
+        def send(self, request: RuntimeRequest) -> RuntimeResponse:
+            response = super().send(request)
+            if "/datasets/?" in request.url:
+                assert request.max_response_bytes is not None
+                return RuntimeResponse(200, {}, response.body + b" " * request.max_response_bytes)
+            return response
+
+    transport = OversizedPageTransport()
+    with (
+        SyncUDataClient(transport, declared_udata_profile(), origin="https://example.test") as client,
+        pytest.raises(NativeCatalogError, match="configured byte limit"),
+    ):
+        client.datasets_list(*_datasets_operation())
 
 
 def test_version_mismatch_blocks_dataset_dispatch_with_typed_remedy() -> None:

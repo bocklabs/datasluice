@@ -404,7 +404,9 @@ def _make_sync_set_site():
                     platform="udata",
                     safe_action="Pass a typed SitePatchInput.",
                 )
-            resolved = _require_mutation_permission(self._client._resolved_credential(), operation, permissions)
+            resolved = _require_mutation_permission(
+                self._client._resolved_credential(operation), operation, permissions
+            )
             _enforce_patch_policy(mutation_policy, target=target_id)
             current = self.get()
             if self._client.transport is not transport or not _controlled_sync_revalidate(
@@ -483,7 +485,7 @@ def _make_async_set_site():
                     platform="udata",
                     safe_action="Pass a typed SitePatchInput.",
                 )
-            resolved = await self._client._resolved_credential_async()
+            resolved = await self._client._resolved_credential_async(operation)
             _require_mutation_permission(resolved, operation, permissions)
             _enforce_patch_policy(mutation_policy, target=target_id)
             current = await self.get()

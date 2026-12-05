@@ -256,7 +256,9 @@ class SyncAuthOAuthService:
         operation = wire.OPERATIONS[name]
         response: RuntimeResponse | None = None
         try:
-            credential = _require_mutation_permission(self._client._resolved_credential(), operation, permissions)
+            credential = _require_mutation_permission(
+                self._client._resolved_credential(operation), operation, permissions
+            )
             method, path, headers, body = wire.build_request(name, query)
             status, payload, response = self._client._dataset_call(
                 method=method,
@@ -292,7 +294,9 @@ class SyncAuthOAuthService:
         encoded: wire.OAuthForm | None = None
         result: object = None
         try:
-            credential = _require_mutation_permission(self._client._resolved_credential(), operation, permissions)
+            credential = _require_mutation_permission(
+                self._client._resolved_credential(operation), operation, permissions
+            )
             method, path, headers, encoded = _begin_write(self._client._origin, name, body, operation, mutation_policy)
             status, payload, response = self._client._dataset_call(
                 method=method,
@@ -423,7 +427,7 @@ class AsyncAuthOAuthService:
         response: RuntimeResponse | None = None
         try:
             credential = _require_mutation_permission(
-                await self._client._resolved_credential_async(), operation, permissions
+                await self._client._resolved_credential_async(operation), operation, permissions
             )
             method, path, headers, body = wire.build_request(name, query)
             status, payload, response = await self._client._dataset_call_async(
@@ -461,7 +465,7 @@ class AsyncAuthOAuthService:
         result: object = None
         try:
             credential = _require_mutation_permission(
-                await self._client._resolved_credential_async(), operation, permissions
+                await self._client._resolved_credential_async(operation), operation, permissions
             )
             method, path, headers, encoded = _begin_write(self._client._origin, name, body, operation, mutation_policy)
             status, payload, response = await self._client._dataset_call_async(

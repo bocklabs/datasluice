@@ -1421,7 +1421,10 @@ def test_dataset_validation_errors_exclude_arbitrary_response_keys(asynchronous:
 
 
 @pytest.mark.parametrize("asynchronous", [False, True])
-@pytest.mark.parametrize("field,value", [("created_at", "not-an-instant"), ("last_modified", "2026-99-99T25:61:61Z")])
+@pytest.mark.parametrize(
+    "field,value",
+    [("created_at", "not-an-instant"), ("last_modified", "2026-10-25T10:11:12"), ("archived", "not-an-instant")],
+)
 def test_dataset_malformed_timestamp_is_rejected(asynchronous: bool, field: str, value: str) -> None:
     routes = _site_first({("GET", "http://127.0.0.1:5640/api/1/datasets/abc/"): {**_dataset_doc(), field: value}})
     with pytest.raises(CatalogValidationError) as raised:
@@ -1441,9 +1444,7 @@ def test_dataset_malformed_timestamp_is_rejected(asynchronous: bool, field: str,
     assert raised.value.__context__ is None
 
 
-@pytest.mark.parametrize(
-    "value", [None, "2026-10-25T10:11:12.123Z", "2026-10-25T10:11:12+02:00", "2026-10-25T10:11:12"]
-)
+@pytest.mark.parametrize("value", [None, "2026-10-25T10:11:12.123Z", "2026-10-25T10:11:12+02:00"])
 def test_dataset_timestamp_validation_preserves_wire_values_and_presence(value: str | None) -> None:
     payload = {**_dataset_doc(), "created_at": value, "last_modified": value}
     record = wire.parse_dataset_detail(payload)
@@ -1604,25 +1605,24 @@ def _thaw(value: object) -> object:
 def test_dataset_summary_record_construction_redacts_credential_shaped_item_fields() -> None:
     record = mapping.parse_dataset_summary(_CREDENTIAL_DATASET_ITEM)
 
-    payload = _thaw(record.payload)
+    payload = _thaw(record.extensions["udata.dataset"])
     assert isinstance(payload, dict)
     assert payload["token"] == REDACTED
     assert payload["api_key"] == REDACTED
     assert payload["body"] == REDACTED
     assert payload["nested"] == {"password": REDACTED, "safe": "kept"}
     for plaintext in ("live-token-plaintext", "live-api-key-plaintext", "live-password-plaintext"):
-        assert plaintext not in str(record.payload), f"{plaintext} must not enter the typed record"
+        assert plaintext not in str(record.extensions)
         assert plaintext not in json.dumps(record.to_dict())
         assert plaintext not in json.dumps(record.to_evidence_dict())
 
 
 def test_dataset_summary_record_construction_keeps_every_non_credential_field() -> None:
-    item = {f"field_{index}": index for index in range(64)} | {"id": "5f4d2c8e9a1b"}
-    record = mapping.parse_dataset_summary(item)
+    unknown = {f"field_{index}": index for index in range(64)}
+    record = mapping.parse_dataset_summary(unknown | {"id": "5f4d2c8e9a1b", "description": "", "acronym": ""})
 
-    payload = _thaw(record.payload)
-    assert isinstance(payload, dict)
-    assert payload == item
+    assert record.payload == {"id": "5f4d2c8e9a1b", "description": "", "acronym": ""}
+    assert record.extensions["udata.dataset"] == unknown
 
 
 @pytest.mark.parametrize(
@@ -1630,15 +1630,31 @@ def test_dataset_summary_record_construction_keeps_every_non_credential_field() 
     [
         (None, None),
         ("https://example.test/request-access", "https://example.test/request-access"),
-        ("https://example.test/request-access?sig=fixture-value", "https://example.test/request-access?sig=***"),
+        (
+            "https://example.test/request-access?flag&q=a%20b&sig=fixture-value",
+            "https://example.test/request-access?flag&q=a%20b&sig=***",
+        ),
+        (
+            "https://example.test/request-access?flag&q=a%20b#sig=fixture-value",
+            "https://example.test/request-access?flag&q=a%20b#sig=***",
+        ),
     ],
 )
 def test_dataset_records_preserve_access_request_links_with_credentials_redacted(
     url: str | None, expected: str | None
 ) -> None:
     item = _dataset_doc() | {"authorization_request_url": url}
+    records = (mapping.parse_dataset_summary(item), wire.parse_dataset_detail(item), *wire.parse_suggestions([item]))
+    for record in records:
+        assert record.payload["authorization_request_url"] == expected
+
+
+def test_dataset_read_rejects_sensitive_response_ids() -> None:
+    item = _dataset_doc("id?sig=fixture-value")
     for parse in (mapping.parse_dataset_summary, wire.parse_dataset_detail):
-        assert parse(item).payload["authorization_request_url"] == expected
+        with pytest.raises(CatalogValidationError) as raised:
+            parse(item)
+        assert "fixture-value" not in str(raised.value)
 
 
 def test_dataset_page_serialization_redacts_credentials_for_every_listed_record() -> None:

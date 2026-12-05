@@ -187,7 +187,7 @@ def _json_dispatch(
     *,
     admin: bool = False,
 ) -> tuple[int, object, RuntimeResponse]:
-    resolved = _require_mutation_permission(client._resolved_credential(), operation, permissions, admin=admin)
+    resolved = _require_mutation_permission(client._resolved_credential(operation), operation, permissions, admin=admin)
     method, path, headers, body = request
     return client._dataset_call(
         method=method,
@@ -210,7 +210,7 @@ async def _json_dispatch_async(
     *,
     admin: bool = False,
 ) -> tuple[int, object, RuntimeResponse]:
-    resolved = await client._resolved_credential_async()
+    resolved = await client._resolved_credential_async(operation)
     _require_mutation_permission(resolved, operation, permissions, admin=admin)
     method, path, headers, body = request
     return await client._dataset_call_async(
@@ -226,13 +226,13 @@ async def _json_dispatch_async(
 
 
 def _secure_read(client: SyncUDataClient, operation: str, permissions: Permissions | None) -> UDataCredential:
-    return _require_mutation_permission(client._resolved_credential(), operation, permissions)
+    return _require_mutation_permission(client._resolved_credential(operation), operation, permissions)
 
 
 async def _secure_read_async(
     client: AsyncUDataClient, operation: str, permissions: Permissions | None
 ) -> UDataCredential:
-    resolved = await client._resolved_credential_async()
+    resolved = await client._resolved_credential_async(operation)
     return _require_mutation_permission(resolved, operation, permissions)
 
 
@@ -265,7 +265,7 @@ def _document_result(
                 platform=CatalogPlatform.UDATA.value,
                 status_code=status,
             )
-        target = _validated_redirect_target(location, origin, operation, status)
+        target = _validated_redirect_target(location, origin, path, operation, status)
         if _contains_sensitive_query(target.query):
             raise NativeCatalogError(
                 "The uData organization redirect contains a sensitive query component.",
@@ -760,7 +760,7 @@ class SyncOrganizationsMembershipsService:
         resize: bool,
     ) -> tuple[int, object, RuntimeResponse]:
         operation = wire.RESIZE_ORGANIZATION_LOGO_OPERATION if resize else wire.ORGANIZATION_LOGO_OPERATION
-        resolved = _require_mutation_permission(self._client._resolved_credential(), operation, permissions)
+        resolved = _require_mutation_permission(self._client._resolved_credential(operation), operation, permissions)
         method, path, headers, _ = wire.organization_logo_request(organization_id, resize=resize)
         return self._client._dataset_call(
             method=method,

@@ -355,7 +355,12 @@ def _media_type(value: str | None, expected: str, *, operation: str, status_code
     for parameter in parts[1:]:
         key, separator, parameter_value = parameter.partition("=")
         key = key.strip().lower()
-        if not separator or key != "charset" or parameter_value.strip().lower() != "utf-8" or key in parameters:
+        if (
+            not separator
+            or key != "charset"
+            or parameter_value.strip().lower() not in {"utf-8", '"utf-8"'}
+            or key in parameters
+        ):
             raise NativeCatalogError(
                 "The uData response contains unsupported or duplicate Content-Type parameters.",
                 operation=operation,
@@ -721,7 +726,7 @@ def parse_redirect(
             platform="udata",
             status_code=status_code,
         )
-    target = _validated_redirect_target(location, origin, operation, status_code)
+    target = _validated_redirect_target(location, origin, endpoint, operation, status_code)
     if not _redirect_matches_route(target, endpoint, expected_path, expected_path_prefix, expected_query):
         raise NativeCatalogError(
             "The uData root redirect target does not match its route contract.",
@@ -750,9 +755,11 @@ def parse_redirect(
     )
 
 
-def _validated_redirect_target(location: str, origin: str, operation: str, status_code: int) -> SplitResult:
+def _validated_redirect_target(
+    location: str, origin: str, endpoint: str, operation: str, status_code: int
+) -> SplitResult:
     try:
-        target = urlsplit(urljoin(origin + "/", location))
+        target = urlsplit(urljoin(origin + endpoint, location))
     except ValueError as error:
         raise NativeCatalogError(
             "The uData root redirect contains an invalid target URL.",
