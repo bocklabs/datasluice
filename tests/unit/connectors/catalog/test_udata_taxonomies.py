@@ -397,7 +397,7 @@ def test_invalid_taxonomy_values_fail_before_or_at_decode_without_raw_body() -> 
         sync_client(
             sync_route_table(
                 {
-                    ("GET", f"{ORIGIN}/api/1/site/"): (200, nan_site),
+                    ("GET", f"{ORIGIN}/api/1/site/"): (200, UDATA_SITE),
                     ("GET", f"{ORIGIN}/api/1/datasets/extensions/"): (200, nan_site),
                 }
             ),
@@ -410,7 +410,7 @@ def test_invalid_taxonomy_values_fail_before_or_at_decode_without_raw_body() -> 
 def test_badge_mutations_are_permission_guarded_and_return_redacted_receipts() -> None:
     badge = {"kind": "certified", "label": "Certified"}
     routes: RouteTable = {
-        ("POST", f"{ORIGIN}/api/1/datasets/dataset-1/badges/"): (201, badge),
+        ("POST", f"{ORIGIN}/api/1/datasets/dataset-1/badges/"): (201, badge | {"api_key": "fixture-value"}),
         ("DELETE", f"{ORIGIN}/api/1/datasets/dataset-1/badges/certified/"): (204, None),
     }
     add_policy = mutation_policy("udata/api-v1.add-dataset-badge", "dataset-1")
@@ -420,7 +420,7 @@ def test_badge_mutations_are_permission_guarded_and_return_redacted_receipts() -
         removed = client.taxonomies.delete_badge("dataset-1", "certified", ADMIN_PERMISSIONS, delete_policy)
         assert isinstance(added, TaxonomyMutationResult)
         assert added.record is not None
-        assert added.record.payload == badge
+        assert added.record.payload == badge | {"api_key": "***"}
         added_receipt = added.receipt.to_dict()
         added_metadata = cast("dict[str, object]", added_receipt["audit_metadata"])
         assert added_metadata["mutation"] == "added"

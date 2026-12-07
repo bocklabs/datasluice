@@ -342,7 +342,7 @@ class SyncPostsReportsService(SyncCatalogService):
     def _create_report(self, request: Request, permissions: Permissions | None, policy: Policy) -> Response:
         method, path, headers, body = request
         operation = wire.CREATE_REPORT_OPERATION
-        credential = self._client._resolved_credential()
+        credential = self._client._resolved_credential(operation)
         if permissions is None:
             return self._client._dataset_call(
                 method=method,
@@ -574,7 +574,7 @@ class AsyncPostsReportsService(AsyncCatalogService):
     async def _create_report(self, request: Request, permissions: Permissions | None, policy: Policy) -> Response:
         method, path, headers, body = request
         operation = wire.CREATE_REPORT_OPERATION
-        credential = await self._client._resolved_credential_async()
+        credential = await self._client._resolved_credential_async(operation)
         if permissions is None:
             return await self._client._dataset_call_async(
                 method=method,

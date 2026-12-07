@@ -6,6 +6,7 @@ import io
 import json
 import os
 import sys
+import traceback
 from contextlib import ExitStack, redirect_stdout
 from dataclasses import replace
 from types import FunctionType, ModuleType
@@ -35,7 +36,7 @@ from datasluice.connectors.catalog.udata.models.root_profile import (
     SiteProfile,
     SiteReuseCsvQuery,
 )
-from datasluice.connectors.catalog.udata.probes import UDataVersionError
+from datasluice.connectors.catalog.udata.probes import SiteVersionGate, UDataVersionError
 from datasluice.connectors.catalog.udata.settings import UDataClientSettings
 from datasluice.connectors.catalog.udata.wire import root_profile as wire
 from datasluice.domain.catalog.auth import EffectivePermissions, UDataCredential
@@ -44,13 +45,14 @@ from datasluice.domain.catalog.models import NativeRecord
 from datasluice.domain.catalog.receipts import MutationReceipt
 from datasluice.domain.catalog.safety import ConcurrencyPolicy, ConfirmationPolicy, MutationPolicy
 from datasluice.errors.catalog import (
+    BudgetExhaustedError,
     CatalogUnavailableError,
     CatalogValidationError,
     ForbiddenError,
     NativeCatalogError,
 )
 from datasluice.exceptions import DataSluiceError
-from datasluice.runtime.events import EventEmitter
+from datasluice.runtime.events import EventEmitter, EventEnvelope
 from datasluice.runtime.transport.base import (
     AsyncRuntimeStreamResponse,
     RuntimeRequest,
@@ -60,6 +62,7 @@ from datasluice.runtime.transport.base import (
 )
 from tests.helpers import udata_controlled as udata_evidence
 from tests.helpers.udata_controlled import _create_controlled_sync_client
+from tests.helpers.udata_test_support import swagger_response
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator, Callable, Generator, Mapping
@@ -114,6 +117,50 @@ _TEST_CONTROLLED_SERVICE_NAMES = tuple(spec[0] for spec in _TEST_CONTROLLED_IMAG
 _CONTROLLED_DOCKER_ENDPOINT = "unix:///run/docker.sock"
 _CONTROLLED_PROGRAM_SITE_URL = "http://127.0.0.1:7000/api/1/site/"
 _CONTROLLED_PROGRAM_TIMEOUT_SECONDS = 10
+
+
+def test_gate_does_not_chain_untrusted_transport_errors() -> None:
+    class Transport:
+        def send(self, request: RuntimeRequest) -> RuntimeResponse:
+            raise TransportError("Connection refused by an injected transport at fixture-origin")
+
+        def close(self) -> None:
+            return None
+
+    gate = SiteVersionGate(origin=_ORIGIN, transport=Transport(), ttl_seconds=60)
+    with pytest.raises(CatalogUnavailableError) as raised:
+        gate.require_current(None)
+    cause = raised.value.__cause__
+    assert cause is not None
+    assert cause.__cause__ is None
+    assert cause.__context__ is None
+    assert raised.value.__context__ is None
+    assert "fixture-origin" not in "".join(traceback.format_exception(raised.value))
+
+
+def test_site_probe_preserves_budget_failure_without_transport_details() -> None:
+    class Transport:
+        def send(self, request: RuntimeRequest) -> RuntimeResponse:
+            raise BudgetExhaustedError(
+                "Untrusted error from fixture-origin",
+                operation="fixture-probe",
+                platform="udata",
+                elapsed_seconds=2.0,
+                budget_seconds=1.0,
+                safe_action="Retry fixture-origin",
+            ) from TransportError("Connection refused by fixture-origin")
+
+        def close(self) -> None:
+            return None
+
+    gate = SiteVersionGate(origin=_ORIGIN, transport=Transport(), ttl_seconds=60)
+    with pytest.raises(BudgetExhaustedError) as raised:
+        gate.require_current(None)
+    assert raised.value.elapsed_seconds == 2.0
+    assert raised.value.budget_seconds == 1.0
+    assert raised.value.__cause__ is None
+    assert raised.value.__context__ is None
+    assert "fixture-origin" not in "".join(traceback.format_exception(raised.value))
 
 
 def _controlled_evidence(site_id: str = "site", *, nonce: str = "unit-test-stack") -> Any:
@@ -844,6 +891,8 @@ class RouterTransport:
         self._suppress_next = False
 
     def send(self, request: RuntimeRequest) -> RuntimeResponse:
+        if response := swagger_response(request, self.routes):
+            return response
         suppress = self._suppress_next
         self._suppress_next = False
         if not suppress:
@@ -877,6 +926,8 @@ class AsyncRouterTransport:
         self._suppress_next = False
 
     async def send(self, request: RuntimeRequest) -> RuntimeResponse:
+        if response := swagger_response(request, self.routes):
+            return response
         suppress = self._suppress_next
         self._suppress_next = False
         if not suppress:
@@ -1484,6 +1535,48 @@ def test_row184_set_site_uses_patch_presence_and_exact_confirmation() -> None:
     assert [request.method for request in transport.requests] == ["GET", "GET"]
 
 
+@pytest.mark.parametrize("asynchronous", [False, True])
+def test_site_patch_interrupt_retains_cancelled_receipt(asynchronous: bool) -> None:
+    interruption = KeyboardInterrupt()
+    original_open = _ControlledProgramOpener.open
+
+    def interrupt_patch(
+        self: _ControlledProgramOpener, request: _ControlledProgramRequest, timeout: float
+    ) -> _ControlledProgramResponse:
+        if getattr(request, "method", None) == "PATCH":
+            raise interruption
+        return original_open(self, request, timeout)
+
+    routes = _routes(("PATCH", _SITE_URL, _json_response(200, _site_body(), {"Content-Type": "application/json"})))
+    with pytest.raises(KeyboardInterrupt) as raised:
+        if asynchronous:
+            _, async_client = _async_client(routes, credential=_CREDENTIAL)
+
+            async def run() -> None:
+                async with async_client:
+                    with patch.object(_ControlledProgramOpener, "open", interrupt_patch):
+                        await async_client.root_profile.set_site(
+                            SitePatchInput(title="Changed"), permissions=_PERMISSIONS, mutation_policy=_site_policy()
+                        )
+
+            asyncio.run(run())
+        else:
+            _, client = _sync_client(routes, credential=_CREDENTIAL)
+            with client, patch.object(_ControlledProgramOpener, "open", interrupt_patch):
+                client.root_profile.set_site(
+                    SitePatchInput(title="Changed"), permissions=_PERMISSIONS, mutation_policy=_site_policy()
+                )
+    assert raised.value is interruption
+    receipt = _receipt_from(raised.value)
+    assert receipt.operation == "udata/api-v1.set_site"
+    assert receipt.target.value == "site"
+    assert receipt.outcome == "cancelled"
+    metadata_receipt = vars(raised.value)["metadata"]["receipt"]
+    assert metadata_receipt["operation"] == receipt.operation
+    assert metadata_receipt["target"] == receipt.target.to_dict()
+    assert metadata_receipt["outcome"] == receipt.outcome
+
+
 def test_controlled_sync_dispatch_keeps_factory_bound_operations_after_helper_override() -> None:
     transport, client = _sync_client(
         _routes(
@@ -1701,8 +1794,8 @@ def test_site_patch_omits_unset_fields_but_retains_explicit_null() -> None:
     assert SitePatchInput().payload() == {}
 
 
-def test_site_data_portal_redirect_is_typed_and_same_origin() -> None:
-    location = f"{_ORIGIN}/api/1/site/catalog.json"
+@pytest.mark.parametrize("location", [f"{_ORIGIN}/api/1/site/catalog.json", "catalog.json"])
+def test_site_data_portal_redirect_is_typed_and_same_origin(location: str) -> None:
     transport, client = _sync_client(
         _routes(
             (
@@ -1789,7 +1882,7 @@ def _assert_csv_export(method_name: str, path: str) -> None:
     url = f"{_ORIGIN}{path}"
     body = b'"id";"title"\n"one";"A"\n'
     transport, client = _sync_client(
-        _routes(("GET", url, _json_response(200, body, {"Content-Type": "text/csv; charset=utf-8"})))
+        _routes(("GET", url, _json_response(200, body, {"Content-Type": 'text/csv; charset="utf-8"'})))
     )
     with client:
         document = getattr(client.root_profile, method_name)()
@@ -1817,7 +1910,9 @@ def test_root_export_emits_failure_only_after_stream_consumption_fails() -> None
             )
 
     events: list[Any] = []
-    transport = FailingStreamTransport(_routes())
+    transport = FailingStreamTransport(
+        _routes(("GET", _ORIGIN + "/api/1/site/datasets.csv", RuntimeResponse(200, {}, b"")))
+    )
     client = SyncUDataClient(
         transport,
         declared_udata_profile(),
@@ -1830,6 +1925,39 @@ def test_root_export_emits_failure_only_after_stream_consumption_fails() -> None
 
     assert events[-1].outcome == "failed"
     assert not any(event.outcome == "succeeded" for event in events if event.operation_id == wire.ROOT_OPERATION)
+
+
+def test_async_root_export_records_cancellation_during_redirect_cleanup() -> None:
+    def cancel() -> None:
+        raise asyncio.CancelledError
+
+    class CancelledRedirectTransport(AsyncRouterTransport):
+        async def send_stream(self, request: RuntimeRequest) -> AsyncRuntimeStreamResponse:
+            response = await super().send_stream(request)
+            response.close_callback = cancel
+            return response
+
+    path = "/api/1/site/datasets.csv"
+    transport = CancelledRedirectTransport(
+        _routes(("GET", _ORIGIN + path, _json_response(302, None, {"Location": path})))
+    )
+    events: list[EventEnvelope] = []
+    client = AsyncUDataClient(
+        transport,
+        declared_udata_profile(),
+        origin=_ORIGIN,
+        emitter=EventEmitter(sinks=(events.append,)),
+        owns_transport=False,
+    )
+
+    async def run() -> None:
+        async with client:
+            await client.root_profile.datasets_csv()
+
+    with pytest.raises(asyncio.CancelledError):
+        asyncio.run(run())
+
+    assert [event.outcome for event in events if event.operation_id == wire.ROOT_OPERATION] == ["cancelled"]
 
 
 def test_async_site_patch_matches_sync_target_and_receipt_contract() -> None:
@@ -1919,7 +2047,7 @@ def test_row194_site_tags_csv() -> None:
 
 def test_row195_jsonld_context_decodes_json_without_retaining_raw_bytes() -> None:
     url = f"{_ORIGIN}/api/1/site/context.jsonld"
-    payload = {"@vocab": "http://www.w3.org/ns/dcat#", "title": "dct:title"}
+    payload = {"@vocab": "http://www.w3.org/ns/dcat#", "title": "dct:title", "api_key": "fixture-value"}
     body = json.dumps(payload).encode()
     transport, client = _sync_client(
         _routes(("GET", url, _json_response(200, body, {"Content-Type": "application/ld+json"})))
@@ -1928,9 +2056,75 @@ def test_row195_jsonld_context_decodes_json_without_retaining_raw_bytes() -> Non
         document = client.root_profile.jsonld_context()
 
     assert document.payload["@vocab"] == payload["@vocab"]
+    assert document.payload["api_key"] == "***"
+    assert "fixture-value" not in repr(document)
+    assert "fixture-value" not in json.dumps(document.to_dict())
     assert document.media_type == "application/ld+json"
     assert "body" not in document.to_dict()
     assert transport.requests[-1].url == url
+
+
+@pytest.mark.parametrize("asynchronous", [False, True])
+def test_jsonld_numeric_overflow_returns_bounded_native_error(asynchronous: bool) -> None:
+    url = f"{_ORIGIN}/api/1/site/context.jsonld"
+    routes = _routes(
+        (
+            "GET",
+            url,
+            _json_response(200, b'{"response-controlled-field":1e999}', {"Content-Type": "application/ld+json"}),
+        )
+    )
+    with pytest.raises(NativeCatalogError) as raised:
+        if asynchronous:
+            _, async_client = _async_client(routes)
+
+            async def run() -> None:
+                async with async_client:
+                    await async_client.root_profile.jsonld_context()
+
+            asyncio.run(run())
+        else:
+            _, client = _sync_client(routes)
+            with client:
+                client.root_profile.jsonld_context()
+    assert raised.value.operation == wire.ROOT_OPERATION
+    assert raised.value.status_code == 200
+    assert "response-controlled-field" not in str(raised.value)
+    assert raised.value.__cause__ is None
+    assert raised.value.__context__ is None
+
+
+@pytest.mark.parametrize("asynchronous", [False, True])
+@pytest.mark.parametrize("method", ["get", "jsonld_context"])
+@pytest.mark.parametrize("depth", [600, 2000, 12000])
+def test_root_nested_json_returns_bounded_native_error(asynchronous: bool, method: str, depth: int) -> None:
+    url = _SITE_URL if method == "get" else f"{_SITE_URL}context.jsonld"
+    body = b'{"id":"site","title":"uData","version":"17.6.0","feed_size":0,"keywords":[],"metrics":{},'
+    body += b'"response-controlled-field":' + b"[" * depth + b"0" + b"]" * depth + b"}"
+    media_type = "application/json" if method == "get" else "application/ld+json"
+    response = _json_response(206, body, {"Content-Type": media_type})
+    with pytest.raises(NativeCatalogError) as raised:
+        if asynchronous:
+            async_transport, async_client = _async_client(_routes())
+
+            async def run() -> None:
+                async with async_client:
+                    await async_client.site_version()
+                    async_transport.routes[("GET", url)] = response
+                    await getattr(async_client.root_profile, method)()
+
+            asyncio.run(run())
+        else:
+            transport, client = _sync_client(_routes())
+            with client:
+                client.site_version()
+                transport.routes[("GET", url)] = response
+                getattr(client.root_profile, method)()
+    assert raised.value.operation == wire.ROOT_OPERATION
+    assert raised.value.status_code == 206
+    assert "response-controlled-field" not in str(raised.value)
+    assert raised.value.__cause__ is None
+    assert raised.value.__context__ is None
 
 
 @pytest.mark.parametrize("fmt", ("rdf", "owl"))
@@ -2116,7 +2310,7 @@ def test_fabricated_controlled_evidence_cannot_authorize_an_injected_transport()
 def test_service_helper_override_cannot_bypass_transport_registry(monkeypatch: pytest.MonkeyPatch) -> None:
     from datasluice.connectors.catalog.udata.services import root_profile as root_service
 
-    transport = RouterTransport(_routes())
+    transport = RouterTransport(_routes(("PATCH", _SITE_URL, _json_response(200, _site_body()))))
     client = create_sync_client(UDataClientSettings(base_url=_ORIGIN, credential=_CREDENTIAL, sync_transport=transport))
     monkeypatch.setattr(root_service, "_controlled_sync_site_id", lambda _: "site")
     monkeypatch.setattr(root_service, "_controlled_sync_revalidate", lambda *args, **kwargs: True)
@@ -2156,7 +2350,7 @@ def test_registered_transport_cannot_be_rebound_to_another_origin(monkeypatch: p
     with client, pytest.raises(CatalogValidationError):
         client.root_profile.set_site(patch, permissions=_PERMISSIONS, mutation_policy=mutation_policy)
 
-    assert [request.method for request in transport.requests] == ["GET", "GET"]
+    assert transport.requests == []
 
 
 def test_injected_transport_remains_available_for_read_only_behavior() -> None:
@@ -2181,6 +2375,8 @@ def test_controlled_factory_rejects_injected_transport_before_any_dispatch() -> 
 def test_root_mutation_does_not_dispatch_through_injected_transport() -> None:
     class FailingTransport(RouterTransport):
         def send(self, request: RuntimeRequest) -> RuntimeResponse:
+            if response := swagger_response(request, self.routes):
+                return response
             suppress = self._suppress_next
             self._suppress_next = False
             if not suppress:
@@ -2190,7 +2386,9 @@ def test_root_mutation_does_not_dispatch_through_injected_transport() -> None:
     transport, client = _sync_client(
         {},
         credential=_CREDENTIAL,
-        test_transport=FailingTransport({}),
+        test_transport=FailingTransport(
+            _routes(("PATCH", _SITE_URL, _json_response(200, _site_body(), {"Content-Type": "application/json"})))
+        ),
     )
     with client:
         result = client.root_profile.set_site(
@@ -2267,7 +2465,14 @@ def test_root_profile_models_are_typed_and_immutable() -> None:
 
 def test_root_profile_model_reprs_hide_configuration_values() -> None:
     marker = "sensitive-site-configuration"
-    profile = SiteProfile.from_payload({**_site_body(), "configs": {"marker": marker}})
+    profile = SiteProfile.from_payload(
+        {
+            **_site_body(),
+            "configs": {"privateKey": marker},
+            "portal_extension": {"clientKey": marker},
+            "themes": {"header": {"title": "Public heading", "accessKey": marker}},
+        }
+    )
     patch = SitePatchInput(configs={"marker": marker}, settings={"marker": marker})
     result = SiteMutationResult(
         MutationReceipt(
@@ -2281,6 +2486,22 @@ def test_root_profile_model_reprs_hide_configuration_values() -> None:
     assert marker not in repr(profile)
     assert marker not in repr(patch)
     assert marker not in repr(result)
+    assert marker not in json.dumps(profile.to_dict())
+    assert marker not in json.dumps(result.to_dict())
+    assert profile.payload["themes"] == {"header": {"title": "Public heading", "accessKey": "***"}}
+
+
+def test_jsonld_context_preserves_public_terms_and_redacts_credentials() -> None:
+    data = {"@context": {"body": "schema:text", "header": "schema:headline", "tokenization": "schema:name"}}
+    document = SiteDocument(
+        endpoint="jsonld",
+        media_type="application/ld+json",
+        status_code=200,
+        size_bytes=1,
+        sha256="0" * 64,
+        data={**data, "consumerKey": "fixture-value"},
+    )
+    assert document.to_dict()["payload"] == {**data, "consumerKey": "***"}
 
 
 def test_normalize_origin_rejects_a_mount_path() -> None:

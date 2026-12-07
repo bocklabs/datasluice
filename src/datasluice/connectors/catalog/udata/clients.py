@@ -10,17 +10,22 @@ from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
 from datetime import date
 from functools import cached_property, lru_cache, partial
-from importlib import resources
 from time import monotonic, sleep
 from typing import TYPE_CHECKING, ClassVar, Self, TypedDict, Unpack, cast
 from urllib.parse import urlsplit
 
+from datasluice.connectors.catalog.udata.compatibility import (
+    UDATA_PROFILE_RESOURCE,
+    UDataRouteGate,
+    udata_profile_document,
+)
 from datasluice.connectors.catalog.udata.mapping import (
     _DATASETS_OPERATION_ID,
     _PAGED_PATH,
     PLATFORM,
+    dataset_page_items,
     parse_native_page,
-    shape_dataset_page,
+    shape_native_page,
     unimplemented_family,
 )
 from datasluice.connectors.catalog.udata.probes import (
@@ -57,6 +62,7 @@ from datasluice.errors.catalog import (
     CatalogUnavailableError,
     CatalogValidationError,
     NativeCatalogError,
+    UnsupportedCapabilityError,
     attach_catalog_metadata,
     map_catalog_error,
 )
@@ -234,7 +240,6 @@ def _finite_json_float(value: str) -> float:
     return result
 
 
-_PROFILE_RESOURCE = "udata-17.6.json"
 _PAGER_PARAMS = frozenset({"page", "page_size"})
 _DATASET_PAGE_MAX_BYTES = 8 * 1024 * 1024
 _CONTROLLED_ORIGIN = "http://127.0.0.1:5640"
@@ -334,11 +339,6 @@ def _dataset_retry_idempotency(
     return _dataset_idempotency(policy, method, files)
 
 
-def _dataset_redirect_policy(redirect_mode: bool, files: tuple[UploadPart, ...]) -> RedirectPolicy:
-    """Return the dataset redirect policy, never following redirects for uploads."""
-    return RedirectPolicy.NO_FOLLOW if redirect_mode or files else RedirectPolicy.FOLLOW
-
-
 def _stream_failure_outcome(error: BaseException) -> str:
     if isinstance(error, asyncio.CancelledError):
         return "cancelled"
@@ -352,14 +352,12 @@ def _build_stream_request(
     path: str,
     headers: Mapping[str, str] | None,
     resolved_credential: object,
-    budget: TimeBudget,
-    clock: Callable[[], float],
+    deadline: DeadlineMonitor,
     transport: object,
 ) -> tuple[RuntimeRequest, DeadlineMonitor, object]:
     """Build the no-follow stream request and prove the transport can stream it."""
     request_headers = dict(headers or {})
     request_headers.update(_auth_headers(resolved_credential))
-    deadline = DeadlineMonitor(budget, clock=clock)
     deadline.assert_dispatchable(str(owning_id), PLATFORM.value)
     request = RuntimeRequest(
         method="GET",
@@ -391,15 +389,9 @@ def _operation_id_from(value: str) -> OperationId:
 @lru_cache(maxsize=1)
 def declared_udata_profile() -> DeclaredCapabilityProfile:
     """Load and pin the checked-in uData capability profile."""
-    document = json.loads(
-        resources.files("datasluice.contracts")
-        .joinpath("catalog")
-        .joinpath("profiles")
-        .joinpath(_PROFILE_RESOURCE)
-        .read_text(encoding="utf-8")
-    )
+    document = udata_profile_document()
     if document.get("platform") != PLATFORM.value:
-        raise ValueError(f"The pinned {_PROFILE_RESOURCE} does not declare the uData platform.")
+        raise ValueError(f"The pinned {UDATA_PROFILE_RESOURCE} does not declare the uData platform.")
     operations: dict[OperationId, OperationSpec] = {}
     for item in document["operations"]:
         operation_id = _operation_id_from(item["id"])
@@ -498,6 +490,7 @@ def _page_request(
     *,
     origin: str,
     params: Mapping[str, int],
+    deadline: DeadlineMonitor,
 ) -> RuntimeRequest:
     """Build one anonymous-safe paged dataset request; credentials attach later."""
     query = "&".join(f"{key}={value}" for key, value in sorted(params.items()))
@@ -507,7 +500,9 @@ def _page_request(
         url=url,
         headers={},
         body=None,
+        redirect_policy=RedirectPolicy.NO_FOLLOW,
         max_response_bytes=_DATASET_PAGE_MAX_BYTES,
+        deadline=deadline,
     )
 
 
@@ -1356,6 +1351,8 @@ class _AsyncUDataClientOptions(_UDataClientOptions, total=False):
 class _UDataClientCore(metaclass=_ImmutableClientType):
     """Shared strict-gate state for the sync and async uData clients."""
 
+    _closed_error: ClassVar[str]
+
     def __init__(
         self,
         transport: CatalogTransport | AsyncCatalogTransport,
@@ -1390,12 +1387,11 @@ class _UDataClientCore(metaclass=_ImmutableClientType):
             clock=clock,
         )
         self._profile = self._capabilities.baseline_profile
-        pinned = self._profile.declared_profile.profile_version
+        self._route_gate = UDataRouteGate(self._origin, transport, settings.capability_cache_ttl, clock=clock)
         if site_gate is not None:
             self._site_gate: SiteVersionGate | AsyncSiteVersionGate = site_gate
         elif not async_gate:
             self._site_gate = SiteVersionGate(
-                pinned_version=pinned,
                 origin=self._origin,
                 transport=cast("CatalogTransport", transport),
                 ttl_seconds=settings.capability_cache_ttl,
@@ -1403,7 +1399,6 @@ class _UDataClientCore(metaclass=_ImmutableClientType):
             )
         else:
             self._site_gate = AsyncSiteVersionGate(
-                pinned_version=pinned,
                 origin=self._origin,
                 transport=cast("AsyncCatalogTransport", transport),
                 ttl_seconds=settings.capability_cache_ttl,
@@ -1427,34 +1422,35 @@ class _UDataClientCore(metaclass=_ImmutableClientType):
         """Expose the underlying transport as the public introspection seam."""
         return self._transport
 
-    def _resolved_credential(self) -> object | None:
+    def _require_open(self) -> None:
+        if self._closed:
+            raise RuntimeError(self._closed_error)
+
+    def _require_dispatch_admission(self, generation: int, owning_id: OperationId, request: RuntimeRequest) -> None:
+        self._require_open()
+        self._route_gate.require_generation(generation, str(owning_id), request.url)
+
+    def _resolved_credential(self, operation: str) -> object | None:
         """Resolve the current credential once for pre-dispatch validation."""
+        self._require_open()
+        self._require_route_operation(_operation_id_from(operation))
         return _refreshed_credential(self._credentials)
 
-    async def _resolved_credential_async(self) -> object | None:
+    async def _resolved_credential_async(self, operation: str) -> object | None:
         """Resolve the current credential asynchronously for pre-dispatch validation."""
+        self._require_open()
+        self._require_route_operation(_operation_id_from(operation))
         return await _refreshed_credential_async(self._credentials)
 
-    def _require_dispatchable(
-        self,
-        owning_id: OperationId,
-        effective: EffectiveCapabilityProfile,
-        permissions: EffectivePermissions | None = None,
-    ) -> None:
-        """Refuse a public origin for a non-read route, then run the capability guard.
-
-        PROHIB-04-01 keeps mutations, administration, token changes, and uploads inside
-        a controlled deployment. The pinned profile's declared mutation class is the
-        only discriminator, so no route list is hand-maintained here.
-
-        Args:
-            owning_id: The pinned profile identity of the route being dispatched.
-            effective: The effective capability profile resolved for the credential.
-            permissions: Optional effective permissions required by the caller.
-
-        Raises:
-            CatalogValidationError: If the origin is public and the route is not a read.
-        """
+    def _require_route_operation(self, owning_id: OperationId) -> None:
+        if owning_id not in self._profile.declared_profile.operations:
+            raise UnsupportedCapabilityError(
+                "The uData profile does not declare this operation.",
+                operation=str(owning_id),
+                platform=PLATFORM.value,
+                capability_state="unsupported",
+                safe_action="Use an operation declared by the uData profile.",
+            )
         if not self._controlled_origin() and self._declared_mutation_class(owning_id) is not MutationClass.READ:
             raise CatalogValidationError(
                 "uData mutations, administration, and uploads require a controlled local deployment.",
@@ -1462,6 +1458,15 @@ class _UDataClientCore(metaclass=_ImmutableClientType):
                 platform=PLATFORM.value,
                 safe_action="Point the client at a loopback uData deployment before dispatching this route.",
             )
+
+    def _require_dispatchable(
+        self,
+        owning_id: OperationId,
+        effective: EffectiveCapabilityProfile,
+        permissions: EffectivePermissions | None = None,
+    ) -> None:
+        self._require_open()
+        self._require_route_operation(owning_id)
         build_catalog_operation_guard(owning_id, effective, permissions=permissions).require_allowed()
 
     def _controlled_origin(self) -> bool:
@@ -1499,13 +1504,12 @@ class _UDataClientCore(metaclass=_ImmutableClientType):
         return scope
 
     def _dataset_deadline(
-        self, owning_operation: str, overrides: _DatasetCallOverrides, closed_error: str
+        self, owning_operation: str, overrides: _DatasetCallOverrides
     ) -> tuple[OperationId, DeadlineMonitor]:
         unknown = set(overrides) - set(_DatasetCallOverrides.__annotations__)
         if unknown:
             raise TypeError(f"Unknown dataset call overrides: {sorted(unknown)}.")
-        if self._closed:
-            raise RuntimeError(closed_error)
+        self._require_open()
         owning_id = _operation_id_from(owning_operation)
         deadline = overrides.get("deadline") or DeadlineMonitor(self._budget, clock=self._clock)
         deadline.assert_dispatchable(str(owning_id), PLATFORM.value)
@@ -1525,7 +1529,6 @@ class _UDataClientCore(metaclass=_ImmutableClientType):
         files: tuple[UploadPart, ...],
         idempotency_policy: IdempotencyPolicy | None,
         max_response_bytes: int | None,
-        overrides: _DatasetCallOverrides,
     ) -> RuntimeRequest:
         deadline.assert_dispatchable(str(owning_id), PLATFORM.value)
         body = self._dataset_body(json_body, form_body, files, owning_id)
@@ -1537,7 +1540,7 @@ class _UDataClientCore(metaclass=_ImmutableClientType):
             ),
             body=body,
             files=files,
-            redirect_policy=_dataset_redirect_policy(overrides.get("redirect_mode", False), files),
+            redirect_policy=RedirectPolicy.NO_FOLLOW,
             max_response_bytes=1_048_576 if max_response_bytes is None else max_response_bytes,
             deadline=deadline,
         )
@@ -1651,6 +1654,18 @@ class _UDataClientCore(metaclass=_ImmutableClientType):
             safe_action=_CATALOG_CIRCUIT_RETRY_ACTION,
         )
 
+    @staticmethod
+    def _require_response_size(
+        owning_id: OperationId, response: RuntimeResponse, max_response_bytes: int | None
+    ) -> None:
+        if max_response_bytes is not None and len(response.body) > max_response_bytes:
+            raise NativeCatalogError(
+                "Catalog operation returned a response larger than its configured byte limit.",
+                operation=str(owning_id),
+                platform=PLATFORM.value,
+                status_code=response.status_code,
+            )
+
     def _decode_dataset_response(
         self,
         owning_id: OperationId,
@@ -1670,13 +1685,7 @@ class _UDataClientCore(metaclass=_ImmutableClientType):
             credential_scope=credential_scope,
             accept_status=accept_status,
         )
-        if max_response_bytes is not None and len(response.body) > max_response_bytes:
-            raise NativeCatalogError(
-                "Catalog operation returned a response larger than its configured byte limit.",
-                operation=str(owning_id),
-                platform=PLATFORM.value,
-                status_code=response.status_code,
-            )
+        self._require_response_size(owning_id, response, max_response_bytes)
         if redirect_mode and response.status_code in {301, 302, 303, 307, 308}:
             status_code, response_headers = _decode_redirect_response(owning_id, response)
             return status_code, response_headers, response
@@ -1687,7 +1696,7 @@ class _UDataClientCore(metaclass=_ImmutableClientType):
         invalid_payload = False
         try:
             payload = json.loads(response.body, parse_constant=_reject_nonfinite_json, parse_float=_finite_json_float)
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, RecursionError):
             invalid_payload = True
             payload = None
         if invalid_payload:
@@ -1750,9 +1759,18 @@ class _UDataClientCore(metaclass=_ImmutableClientType):
         credential_scope: str = "anonymous",
         accept_status: Callable[[int], bool] | None = None,
     ) -> None:
-        if redirect_mode and response.status_code in {301, 302, 303, 307, 308}:
-            return
         if accept_status is not None and accept_status(response.status_code):
+            return
+        if owning_id.service == "oauth" and response.status_code in {404, 405}:
+            raise UnsupportedCapabilityError(
+                "The uData deployment does not expose this OAuth operation.",
+                operation=str(owning_id),
+                platform=PLATFORM.value,
+                capability_state="unsupported",
+                metadata={"route_state": "absent", "api_version": "oauth", "status_code": response.status_code},
+                safe_action="Use an OAuth operation exposed by this deployment.",
+            )
+        if redirect_mode and response.status_code in {301, 302, 303, 307, 308}:
             return
         if 200 <= response.status_code < 300:
             return
@@ -1793,19 +1811,23 @@ class _UDataClientCore(metaclass=_ImmutableClientType):
                     retry_after=response.retry_after,
                 )
             )
-        invalid_payload = False
+        self._require_response_size(owning_id, response, _DATASET_PAGE_MAX_BYTES)
         try:
             payload = json.loads(response.body, parse_constant=_reject_nonfinite_json, parse_float=_finite_json_float)
-        except (TypeError, ValueError):
-            invalid_payload = True
-            payload = None
-        if invalid_payload:
-            raise NativeCatalogError(
-                _INVALID_JSON_RESULT,
-                operation=str(owning_id),
-                platform=PLATFORM.value,
+            operation = str(owning_id)
+            page = parse_native_page(payload, operation=operation)
+            records: tuple[UDataResultItem, ...] = dataset_page_items(
+                page, operation=operation, status_code=response.status_code
             )
-        return shape_dataset_page(parse_native_page(payload, operation=str(owning_id)), operation=str(owning_id))
+            return shape_native_page(page, records)
+        except (TypeError, ValueError, RecursionError):
+            pass
+        raise NativeCatalogError(
+            _INVALID_JSON_RESULT,
+            operation=str(owning_id),
+            platform=PLATFORM.value,
+            status_code=response.status_code,
+        )
 
     def capability(self, operation_id: str) -> str:
         """Return the cached effective classification without dispatching transport I/O."""
@@ -1826,6 +1848,7 @@ class _UDataClientCore(metaclass=_ImmutableClientType):
             target = _operation_id_from(operation_id)
         self._capabilities.invalidate(target)
         self._site_gate.invalidate()
+        self._route_gate.invalidate()
 
     def platform_metadata(self) -> Mapping[str, object]:
         """Return safe pinned-profile metadata."""
@@ -1835,6 +1858,8 @@ class _UDataClientCore(metaclass=_ImmutableClientType):
 
 class SyncUDataClient(_UDataClientCore):
     """Synchronous strict-version uData client: one anonymous probe, one dataset read."""
+
+    _closed_error = _SYNC_UDATA_CLIENT_CLOSED
 
     def __init__(
         self,
@@ -1975,6 +2000,18 @@ class SyncUDataClient(_UDataClientCore):
             return gate.require_current(self._credentials, deadline=deadline)
         raise RuntimeError("The synchronous uData client requires a synchronous site gate.")
 
+    def _admit_route(
+        self, owning_id: OperationId, method: str, path: str, *, deadline: DeadlineMonitor | None = None
+    ) -> int:
+        generation = self._route_gate.generation
+        try:
+            observed = self._require_site_version(deadline=deadline)
+            self._route_gate.require(method, path, str(owning_id), observed.version, deadline)
+        finally:
+            self._require_open()
+        self._route_gate.require_generation(generation, str(owning_id), path)
+        return generation
+
     def datasets_list(
         self, operation: CatalogOperationRequest, guard: CatalogOperationGuard
     ) -> ResultEnvelope[UDataResultItem]:
@@ -1985,6 +2022,7 @@ class SyncUDataClient(_UDataClientCore):
     def _send_dataset_attempt(
         self,
         attempt: _RequestAttempt,
+        generation: int,
         credential: object | None,
         json_body: object,
         controlled: bool,
@@ -1992,6 +2030,7 @@ class SyncUDataClient(_UDataClientCore):
         _dispatch_sync: Callable[..., RuntimeResponse] = _controlled_dispatch_gate.dispatch_sync,
     ) -> RuntimeResponse:
         with attempt.dispatch(form_body) as request:
+            self._require_dispatch_admission(generation, attempt.owning_id, request)
             if controlled:
                 attempt.response = _dispatch_sync(
                     self, self._transport, request, credential, json_body, origin=self._origin
@@ -2017,8 +2056,9 @@ class SyncUDataClient(_UDataClientCore):
         **overrides: Unpack[_DatasetCallOverrides],
     ) -> tuple[int, object, RuntimeResponse]:
         """Run one guarded dataset request scoped to its owning route operation."""
-        owning_id, deadline = self._dataset_deadline(owning_operation, overrides, _SYNC_UDATA_CLIENT_CLOSED)
-        self._require_site_version(deadline=deadline)
+        owning_id, deadline = self._dataset_deadline(owning_operation, overrides)
+        self._require_route_operation(owning_id)
+        generation = self._admit_route(owning_id, method, path, deadline=deadline)
         if overrides.get("omit_credential", False):
             resolved_credential = None
         elif credential is not None:
@@ -2040,12 +2080,12 @@ class SyncUDataClient(_UDataClientCore):
             files=files,
             idempotency_policy=idempotency_policy,
             max_response_bytes=max_response_bytes,
-            overrides=overrides,
         )
         attempt = _RequestAttempt(self, owning_id, self._admit_request(owning_id, request), request)
         send = partial(
             self._send_dataset_attempt,
             attempt,
+            generation,
             resolved_credential,
             json_body,
             owning_operation == SET_SITE_OPERATION,
@@ -2107,7 +2147,9 @@ class SyncUDataClient(_UDataClientCore):
         try:
             if self._closed:
                 raise RuntimeError(_SYNC_UDATA_CLIENT_CLOSED)
-            self._require_site_version()
+            deadline = DeadlineMonitor(self._budget, clock=self._clock)
+            self._require_route_operation(owning_id)
+            generation = self._admit_route(owning_id, "GET", path, deadline=deadline)
             resolved_credential = credential if credential is not None else _refreshed_credential(self._credentials)
             scope = _credential_scope(resolved_credential)
             if scope != self._credential_scope:
@@ -2122,8 +2164,7 @@ class SyncUDataClient(_UDataClientCore):
                 path=path,
                 headers=headers,
                 resolved_credential=resolved_credential,
-                budget=self._budget,
-                clock=self._clock,
+                deadline=deadline,
                 transport=self._transport,
             )
             send = cast("Callable[[RuntimeRequest], RuntimeStreamResponse]", send_stream)
@@ -2147,6 +2188,7 @@ class SyncUDataClient(_UDataClientCore):
         try:
             before = self._breakers.inspect(key)
             try:
+                self._require_dispatch_admission(generation, owning_id, request)
                 response = cast("RuntimeStreamResponse", send(request))
             except TransportError:
                 after = self._breakers.record_transport_failure(key)
@@ -2190,10 +2232,14 @@ class SyncUDataClient(_UDataClientCore):
     ) -> ResultEnvelope[UDataResultItem]:
         if self._closed:
             raise RuntimeError(_SYNC_UDATA_CLIENT_CLOSED)
+        self._require_route_operation(operation.operation_id)
         _enforce_caller_guards(operation, guard)
         if operation.operation_id != owning_id:
             raise unimplemented_family(str(operation.operation_id))
-        self._require_site_version()
+        deadline = DeadlineMonitor(self._budget, clock=self._clock)
+        params = self._validate_page_params(operation)
+        request = _page_request(origin=self._origin, params=params, deadline=deadline)
+        generation = self._admit_route(owning_id, request.method, request.url, deadline=deadline)
         credential = _refreshed_credential(self._credentials)
         scope = _credential_scope(credential)
         if scope != self._credential_scope:
@@ -2202,17 +2248,8 @@ class SyncUDataClient(_UDataClientCore):
             self._credential_scope = scope
         effective = self._capabilities.resolve(owning_id, credential_scope=scope)
         self._require_dispatchable(owning_id, effective)
-        params = self._validate_page_params(operation)
-        request = _page_request(origin=self._origin, params=params)
         if credential is not None:
-            request = RuntimeRequest(
-                method=request.method,
-                url=request.url,
-                headers=_auth_headers(credential),
-                body=request.body,
-                max_response_bytes=request.max_response_bytes,
-            )
-        deadline = DeadlineMonitor(self._budget, clock=self._clock)
+            request = replace(request, headers=_auth_headers(credential))
         deadline.assert_dispatchable(str(owning_id), PLATFORM.value)
         sync_transport = cast("CatalogTransport", self._transport)
         key = _circuit_key(request, self._credentials)
@@ -2236,6 +2273,7 @@ class SyncUDataClient(_UDataClientCore):
             recorded = False
             before = self._breakers.inspect(key)
             try:
+                self._require_dispatch_admission(generation, owning_id, request)
                 response = sync_transport.send(request)
             except TransportError:
                 recorded = True
@@ -2255,7 +2293,9 @@ class SyncUDataClient(_UDataClientCore):
                 max_attempts=self._max_attempts,
                 sleep=self._retry_sleep,
             ).run(send)
+            deadline.assert_dispatchable(str(owning_id), PLATFORM.value)
             result = self._decode(owning_id, response, credential_scope=scope)
+            deadline.assert_dispatchable(str(owning_id), PLATFORM.value)
         except BudgetExhaustedError:
             self._emit(
                 owning_id,
@@ -2281,6 +2321,8 @@ class SyncUDataClient(_UDataClientCore):
         """Close the client and its owned transport exactly once."""
         if not self._closed:
             self._closed = True
+            self._site_gate.invalidate()
+            self._route_gate.invalidate()
             if self._owns_transport:
                 cast("CatalogTransport", self._transport).close()
 
@@ -2300,6 +2342,8 @@ class SyncUDataClient(_UDataClientCore):
 
 class AsyncUDataClient(_UDataClientCore):
     """Asynchronous strict-version uData client: one anonymous probe, one dataset read."""
+
+    _closed_error = _ASYNC_UDATA_CLIENT_CLOSED
 
     def __init__(
         self,
@@ -2438,6 +2482,18 @@ class AsyncUDataClient(_UDataClientCore):
         """Expose the typed stock extension and deployment-probe service."""
         return AsyncExtensionsService(self)
 
+    async def _admit_route_async(
+        self, owning_id: OperationId, method: str, path: str, *, deadline: DeadlineMonitor | None = None
+    ) -> int:
+        generation = self._route_gate.generation
+        try:
+            observed = await self.site_version(deadline=deadline)
+            await self._route_gate.require_async(method, path, str(owning_id), observed.version, deadline)
+        finally:
+            self._require_open()
+        self._route_gate.require_generation(generation, str(owning_id), path)
+        return generation
+
     async def datasets_list(
         self, operation: CatalogOperationRequest, guard: CatalogOperationGuard
     ) -> ResultEnvelope[UDataResultItem]:
@@ -2454,10 +2510,14 @@ class AsyncUDataClient(_UDataClientCore):
     ) -> ResultEnvelope[UDataResultItem]:
         if self._closed:
             raise RuntimeError(_ASYNC_UDATA_CLIENT_CLOSED)
+        self._require_route_operation(operation.operation_id)
         _enforce_caller_guards(operation, guard)
         if operation.operation_id != owning_id:
             raise unimplemented_family(str(operation.operation_id))
-        await self.site_version()
+        deadline = DeadlineMonitor(self._budget, clock=self._clock)
+        params = self._validate_page_params(operation)
+        request = _page_request(origin=self._origin, params=params, deadline=deadline)
+        generation = await self._admit_route_async(owning_id, request.method, request.url, deadline=deadline)
         credential = await _refreshed_credential_async(self._credentials)
         scope = _credential_scope(credential)
         if scope != self._credential_scope:
@@ -2466,17 +2526,8 @@ class AsyncUDataClient(_UDataClientCore):
             self._credential_scope = scope
         effective = await self._capabilities.resolve_async(owning_id, credential_scope=scope)
         self._require_dispatchable(owning_id, effective)
-        params = self._validate_page_params(operation)
-        request = _page_request(origin=self._origin, params=params)
         if credential is not None:
-            request = RuntimeRequest(
-                method=request.method,
-                url=request.url,
-                headers=_auth_headers(credential),
-                body=request.body,
-                max_response_bytes=request.max_response_bytes,
-            )
-        deadline = DeadlineMonitor(self._budget, clock=self._clock)
+            request = replace(request, headers=_auth_headers(credential))
         deadline.assert_dispatchable(str(owning_id), PLATFORM.value)
         async_transport = cast("AsyncCatalogTransport", self._transport)
         key = _circuit_key(request, self._credentials)
@@ -2500,6 +2551,7 @@ class AsyncUDataClient(_UDataClientCore):
             recorded = False
             before = self._breakers.inspect(key)
             try:
+                self._require_dispatch_admission(generation, owning_id, request)
                 response = await async_transport.send(request)
             except TransportError:
                 recorded = True
@@ -2519,7 +2571,9 @@ class AsyncUDataClient(_UDataClientCore):
                 max_attempts=self._max_attempts,
                 sleep=lambda _: None,
             ).run_async(send, sleep=self._retry_sleep)
+            deadline.assert_dispatchable(str(owning_id), PLATFORM.value)
             result = self._decode(owning_id, response, credential_scope=scope)
+            deadline.assert_dispatchable(str(owning_id), PLATFORM.value)
         except BudgetExhaustedError:
             self._emit(
                 owning_id,
@@ -2544,6 +2598,7 @@ class AsyncUDataClient(_UDataClientCore):
     async def _send_dataset_attempt(
         self,
         owning_id: OperationId,
+        generation: int,
         key: CircuitKey,
         request: RuntimeRequest,
         credential: object | None,
@@ -2559,6 +2614,7 @@ class AsyncUDataClient(_UDataClientCore):
             request = replace(request, body=form_body())
         if request.deadline is not None:
             request.deadline.assert_dispatchable()
+        self._require_dispatch_admission(generation, owning_id, request)
         response = None
         try:
             if controlled:
@@ -2614,7 +2670,8 @@ class AsyncUDataClient(_UDataClientCore):
         owning_id = _operation_id_from(owning_operation)
         deadline = overrides.get("deadline") or DeadlineMonitor(self._budget, clock=self._clock)
         deadline.assert_dispatchable(str(owning_id), PLATFORM.value)
-        await self.site_version(deadline=deadline)
+        self._require_route_operation(owning_id)
+        generation = await self._admit_route_async(owning_id, method, path, deadline=deadline)
         if omit_credential:
             resolved_credential = None
         elif credential is not None:
@@ -2638,7 +2695,7 @@ class AsyncUDataClient(_UDataClientCore):
             ),
             body=body,
             files=files,
-            redirect_policy=_dataset_redirect_policy(redirect_mode, files),
+            redirect_policy=RedirectPolicy.NO_FOLLOW,
             max_response_bytes=max_response_bytes,
             deadline=deadline,
         )
@@ -2647,6 +2704,7 @@ class AsyncUDataClient(_UDataClientCore):
         send = partial(
             self._send_dataset_attempt,
             owning_id,
+            generation,
             key,
             request,
             resolved_credential,
@@ -2733,7 +2791,9 @@ class AsyncUDataClient(_UDataClientCore):
         try:
             if self._closed:
                 raise RuntimeError(_ASYNC_UDATA_CLIENT_CLOSED)
-            await self.site_version()
+            deadline = DeadlineMonitor(self._budget, clock=self._clock)
+            self._require_route_operation(owning_id)
+            generation = await self._admit_route_async(owning_id, "GET", path, deadline=deadline)
             resolved_credential = (
                 credential if credential is not None else await _refreshed_credential_async(self._credentials)
             )
@@ -2750,8 +2810,7 @@ class AsyncUDataClient(_UDataClientCore):
                 path=path,
                 headers=headers,
                 resolved_credential=resolved_credential,
-                budget=self._budget,
-                clock=self._clock,
+                deadline=deadline,
                 transport=self._transport,
             )
             send = cast("Callable[[RuntimeRequest], Awaitable[AsyncRuntimeStreamResponse]]", send_stream)
@@ -2775,6 +2834,7 @@ class AsyncUDataClient(_UDataClientCore):
         try:
             before = self._breakers.inspect(key)
             try:
+                self._require_dispatch_admission(generation, owning_id, request)
                 response = cast("AsyncRuntimeStreamResponse", await send(request))
             except TransportError:
                 after = self._breakers.record_transport_failure(key)
@@ -2813,6 +2873,8 @@ class AsyncUDataClient(_UDataClientCore):
         """Close the client and its owned transport exactly once."""
         if not self._closed:
             self._closed = True
+            self._site_gate.invalidate()
+            self._route_gate.invalidate()
             if self._owns_transport:
                 await cast("AsyncCatalogTransport", self._transport).aclose()
 

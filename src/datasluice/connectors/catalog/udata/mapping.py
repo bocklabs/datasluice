@@ -4,18 +4,20 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from dataclasses import dataclass
-from typing import cast
+from typing import TYPE_CHECKING
 
 from datasluice.contracts.catalog.native.udata import UDataResultItem
-from datasluice.domain.catalog.ids import CatalogId, CatalogPlatform, ResourceKind
+from datasluice.domain.catalog.ids import CatalogPlatform
 from datasluice.domain.catalog.models import (
-    NativeRecord,
     PageInfo,
     PlatformMetadata,
     ResultEnvelope,
-    redact_record_payload,
 )
+from datasluice.domain.catalog.redaction import redact_string
 from datasluice.errors.catalog import CatalogValidationError, NativeCatalogError
+
+if TYPE_CHECKING:
+    from datasluice.connectors.catalog.udata.models.datasets import NativeDatasetRecord
 
 _UDATA_V1_PAGE_ENVELOPE_ACTION = "Verify the deployment serves the stock uData v1 page envelope."
 
@@ -23,7 +25,7 @@ PLATFORM = CatalogPlatform.UDATA
 
 NATIVE_PAGE_FIELDS = ("data", "page", "page_size", "previous_page", "next_page", "total")
 _PAGED_PATH = "/api/1/datasets/"
-_DATASETS_OPERATION_ID = "udata/api-v1.dataset-list-search-show-create-update-delete"
+_DATASETS_OPERATION_ID = "udata/api-v1.list-datasets"
 
 
 @dataclass(frozen=True, slots=True)
@@ -86,7 +88,7 @@ class NativePageMetadata:
         }
 
 
-class UDataPageEnvelope(ResultEnvelope[UDataResultItem]):
+class UDataPageEnvelope[T: UDataResultItem = UDataResultItem](ResultEnvelope[T]):
     """A result envelope carrying typed native pagination beside normalized paging."""
 
     native_page: NativePageMetadata
@@ -94,7 +96,7 @@ class UDataPageEnvelope(ResultEnvelope[UDataResultItem]):
     def __init__(
         self,
         *,
-        items: tuple[UDataResultItem, ...],
+        items: tuple[T, ...],
         page: PageInfo | None,
         platform: PlatformMetadata,
         native_page: NativePageMetadata,
@@ -128,7 +130,7 @@ def _link_field(payload: Mapping[str, object], field_name: str, *, operation: st
             platform=PLATFORM.value,
             safe_action=_UDATA_V1_PAGE_ENVELOPE_ACTION,
         )
-    return value
+    return redact_string(value, bounded=False) if value is not None else None
 
 
 def _string_field(payload: Mapping[str, object], field_name: str, *, operation: str) -> str | None:
@@ -186,7 +188,9 @@ def parse_native_page(payload: object, *, operation: str = _DATASETS_OPERATION_I
     )
 
 
-def parse_dataset_summary(item: Mapping[str, object], *, operation: str = _DATASETS_OPERATION_ID) -> NativeRecord:
+def parse_dataset_summary(
+    item: Mapping[str, object], *, operation: str = _DATASETS_OPERATION_ID, status_code: int | None = None
+) -> NativeDatasetRecord:
     """Redact credential-bearing fields before the dataset item enters a runtime record.
 
     Preserve all other fields. Use ``to_evidence_dict`` for bounded evidence without field values.
@@ -194,23 +198,16 @@ def parse_dataset_summary(item: Mapping[str, object], *, operation: str = _DATAS
     Raises:
         CatalogValidationError: When the item omits its identity.
     """
-    from datasluice.connectors.catalog.udata.wire.datasets import _validate_dataset_fields
+    from datasluice.connectors.catalog.udata.wire.datasets import _native_dataset, _validate_dataset_fields
 
-    _validate_dataset_fields(item, operation=operation, detail=False)
-    identifier = cast("str", item["id"])
-    return NativeRecord(
-        platform=PLATFORM,
-        resource_kind=ResourceKind.DATASET,
-        id=CatalogId(platform=PLATFORM, resource_kind=ResourceKind.DATASET, value=identifier),
-        payload=redact_record_payload(item),
-    )
+    _validate_dataset_fields(item, operation=operation, detail=False, status_code=status_code)
+    return _native_dataset(item)
 
 
-def shape_native_page(page: NativePage, records: tuple[UDataResultItem, ...]) -> UDataPageEnvelope:
+def shape_native_page[T: UDataResultItem](page: NativePage, records: tuple[T, ...]) -> UDataPageEnvelope[T]:
     """Shape one decoded native page and its bound records into the typed result envelope.
 
-    The native pager is retained verbatim alongside the normalized cursor, so
-    present/absent field presence survives the projection.
+    The native pager preserves field presence and redacts credentials in links.
 
     Args:
         page: The presence-aware decoded pager.
@@ -242,10 +239,15 @@ def shape_native_page(page: NativePage, records: tuple[UDataResultItem, ...]) ->
     return UDataPageEnvelope(items=records, page=page_info, platform=metadata, native_page=native_page)
 
 
-def shape_dataset_page(page: NativePage, *, operation: str = _DATASETS_OPERATION_ID) -> UDataPageEnvelope:
+def shape_dataset_page(
+    page: NativePage, *, operation: str = _DATASETS_OPERATION_ID, status_code: int | None = None
+) -> UDataPageEnvelope[NativeDatasetRecord]:
     """Shape one decoded native page into the typed result envelope."""
-    records = tuple(parse_dataset_summary(item, operation=operation) for item in page.items)
-    return shape_native_page(page, records)
+    return shape_native_page(page, dataset_page_items(page, operation=operation, status_code=status_code))
+
+
+def dataset_page_items(page: NativePage, *, operation: str, status_code: int | None) -> tuple[NativeDatasetRecord, ...]:
+    return tuple(parse_dataset_summary(item, operation=operation, status_code=status_code) for item in page.items)
 
 
 def unimplemented_family(operation: str) -> NativeCatalogError:

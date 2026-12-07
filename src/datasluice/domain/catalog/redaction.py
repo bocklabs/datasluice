@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import re
 from collections.abc import Mapping, Sequence
+from urllib.parse import unquote
 
 REDACTED = "***"
 TRUNCATED = "[TRUNCATED]"
@@ -11,30 +12,56 @@ MAX_TEXT_LENGTH = 256
 SENSITIVE_PARTS = frozenset(
     {
         "authorization",
+        "authorizations",
         "credential",
+        "credentials",
         "token",
+        "tokens",
         "secret",
+        "secrets",
         "password",
+        "passwords",
         "passwd",
         "pwd",
         "cookie",
+        "cookies",
         "api_key",
         "apikey",
         "private_key",
+        "privatekey",
         "access_key",
+        "accesskey",
         "consumer_key",
+        "consumerkey",
         "client_key",
+        "clientkey",
         "signature",
+        "signatures",
         "body",
+        "rawbody",
+        "requestbody",
+        "responsebody",
         "header",
+        "headers",
     }
 )
+
+_WORD_BOUNDARY = re.compile(r"(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])")
+_FIELD_SEPARATOR = re.compile(r"[^a-zA-Z0-9]+")
+
+
+def normalize_record_key(key: str) -> str:
+    return _FIELD_SEPARATOR.sub("_", _WORD_BOUNDARY.sub("_", unquote(key))).strip("_").lower()
+
+
+def record_key_matches(normalized: str, parts: frozenset[str]) -> bool:
+    name = f"_{normalized}_"
+    return any(f"_{part}_" in name for part in parts)
 
 
 def is_sensitive_record_key(key: str) -> bool:
     """Return whether one record key names a credential-bearing or raw-body field."""
-    normalized = key.lower().replace("-", "_")
-    return any(part in normalized for part in SENSITIVE_PARTS)
+    return record_key_matches(normalize_record_key(key), SENSITIVE_PARTS)
 
 
 SENSITIVE_QUERY_KEYS = frozenset(
@@ -62,10 +89,19 @@ SENSITIVE_QUERY_KEYS = frozenset(
     }
 )
 
-_QUERY_KEYWORDS = "|".join(re.escape(part) for part in sorted(SENSITIVE_QUERY_KEYS, key=len, reverse=True))
-CREDENTIAL_QUERY_RE = re.compile(rf"(?i)((?:[?&;]|\b)[^=&;\s]*(?:{_QUERY_KEYWORDS})[^=&;\s]*)=[^&;\s]+")
+
+def _encoded_keyword(key: str) -> str:
+    return "".join(rf"(?:{re.escape(char)}|%{ord(char):02x}|%{ord(char.upper()):02x})" for char in key)
+
+
+_QUERY_KEYWORDS = "|".join(_encoded_keyword(part) for part in sorted(SENSITIVE_QUERY_KEYS, key=len, reverse=True))
+_SIGNATURE_KEY = _encoded_keyword("sig")
+CREDENTIAL_QUERY_RE = re.compile(
+    rf"(?i)(?<![^?=&;#\s])(?=[^?=&;#\s]++=[^&;#\s])"
+    rf"({_SIGNATURE_KEY}|[^?=&;#\s]*?(?:{_QUERY_KEYWORDS})[^?=&;#\s]*+)=[^&;#\s]++"
+)
 AUTH_SCHEME_RE = re.compile(r"(?i)\b(bearer|basic)\s+[a-z0-9._~+/=-]{8,}")
-USERINFO_RE = re.compile(r"(?i)\b([a-z][a-z0-9+.-]*://[^:@/\s]*):([^@\s]*)@")
+USERINFO_RE = re.compile(r"(?i)(?<![\w+./-])((?:[a-z][a-z0-9+.-]*+:)?//)[^/\s?#]*@")
 _SCAN_MARGIN = 64
 
 
@@ -77,20 +113,28 @@ def contains_credential_content(value: object) -> bool:
     """Return whether a string contains a credential-shaped value."""
     if not isinstance(value, str):
         return False
+    if USERINFO_RE.search(value):
+        return True
     window_size = MAX_TEXT_LENGTH + _SCAN_MARGIN
     step = MAX_TEXT_LENGTH
     for offset in range(0, len(value) or 1, step):
         window = value[offset : offset + window_size]
-        if USERINFO_RE.search(window) or CREDENTIAL_QUERY_RE.search(window) or AUTH_SCHEME_RE.search(window):
+        if CREDENTIAL_QUERY_RE.search(window) or AUTH_SCHEME_RE.search(window):
             return True
     return False
 
 
-def redact_string(value: str) -> str:
-    """Return a bounded string with credential-shaped content replaced."""
-    scrubbed = USERINFO_RE.sub(r"\1:***@", _output_window(value))
+def redact_string(value: str, *, bounded: bool = True) -> str:
+    """Replace credential-shaped content.
+
+    By default, limit the output to 256 characters.
+    """
+    scrubbed = USERINFO_RE.sub(r"\1***@", value)
+    if bounded:
+        scrubbed = _output_window(scrubbed)
     scrubbed = CREDENTIAL_QUERY_RE.sub(r"\1=***", scrubbed)
-    return AUTH_SCHEME_RE.sub(r"\1 ***", scrubbed)[:MAX_TEXT_LENGTH]
+    scrubbed = AUTH_SCHEME_RE.sub(r"\1 ***", scrubbed)
+    return scrubbed[:MAX_TEXT_LENGTH] if bounded else scrubbed
 
 
 def _render_unsupported(value: object) -> str:

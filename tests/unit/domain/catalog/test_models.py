@@ -253,6 +253,67 @@ def test_mapping_record_serialization_redacts_credential_keys_and_keeps_the_rest
     assert "live-token-plaintext" not in str(record.to_dict())
 
 
+@pytest.mark.parametrize("native", [False, True])
+def test_lossless_record_export_preserves_full_safe_values(native: bool) -> None:
+    long_key = "field_" * 64
+    description = "Données publiques. " * 32
+    entries = list(range(64))
+    nested: object = "preserved"
+    for _ in range(10):
+        nested = [nested]
+    payload = {
+        long_key: description,
+        "entries": entries,
+        "nested": nested,
+        "link": "https://example.test/data?flag&q=a%20b&%74oken=fixture-value",
+        "email": "fixture@example.test",
+        "details": {"token": "fixture-value", "count": 1 << 1024},
+        "sig=fixture-value": "credential-shaped key",
+    }
+    record: NativeRecord | MappingRecord
+    if native:
+        record = NativeRecord(
+            CatalogPlatform.UDATA,
+            ResourceKind.DATASET,
+            CatalogId(CatalogPlatform.UDATA, ResourceKind.DATASET, "dataset-" + "x" * 300),
+            payload,
+            extensions={"udata.extra": {"values": entries}},
+        )
+    else:
+        record = MappingRecord(payload)
+
+    exported = json.loads(json.dumps(record.to_lossless_dict()))
+
+    assert exported["schema_version"] == 1
+    assert exported["payload"] == {
+        long_key: description,
+        "entries": entries,
+        "nested": nested,
+        "link": "https://example.test/data?flag&q=a%20b&%74oken=***",
+        "email": REDACTED,
+        "details": {"token": REDACTED, "count": 1 << 1024},
+    }
+    restored = type(record).from_dict(exported)
+    if isinstance(record, NativeRecord):
+        assert isinstance(restored, NativeRecord)
+        assert restored.id == record.id
+        assert restored.extensions == record.extensions
+    assert restored.to_lossless_dict() == exported
+    assert record.to_dict()["schema_version"] == 2
+    assert record.payload["email"] == "fixture@example.test"
+
+
+def test_lossless_record_export_rejects_an_identifier_with_credential_content() -> None:
+    record = NativeRecord(
+        CatalogPlatform.UDATA,
+        ResourceKind.DATASET,
+        CatalogId(CatalogPlatform.UDATA, ResourceKind.DATASET, "dataset?sig=fixture-value"),
+        {},
+    )
+    with pytest.raises(DataSluiceError, match="native_record.id"):
+        record.to_lossless_dict()
+
+
 def test_record_payload_redaction_is_idempotent() -> None:
     record = _credential_record()
 

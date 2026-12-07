@@ -4,8 +4,9 @@ import math
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from itertools import islice
-from typing import ClassVar, cast
+from typing import ClassVar, Self, cast
 
+from datasluice._uri import sanitize_uri
 from datasluice.domain._json import object_dict
 from datasluice.domain.artifact import _freeze_extensions as _artifact_freeze_extensions
 from datasluice.domain.artifact import _freeze_json as _artifact_freeze_json
@@ -18,6 +19,8 @@ from datasluice.domain.catalog.redaction import (
     REDACTED,
     TRUNCATED,
     is_sensitive_record_key,
+    normalize_record_key,
+    record_key_matches,
     redact_string,
 )
 from datasluice.exceptions import DataSluiceError
@@ -26,7 +29,9 @@ _VALUE_RECORD_VALUE_PATH = "value_record.value"
 _MAPPING_RECORD_PAYLOAD_PATH = "mapping_record.payload"
 _NATIVE_RECORD_PAYLOAD_PATH = "native_record.payload"
 _MAX_RECORD_NODES = 256
-_PRIVATE_RECORD_PARTS = ("private", "internal", "email", "e_mail", "phone", "address", "contact", "origin")
+_PRIVATE_RECORD_PARTS = frozenset(
+    {"private", "internal", "email", "e_mail", "phone", "address", "contact_details", "contact_info", "origin"}
+)
 
 
 def _envelope_item(item: object) -> dict[str, object]:
@@ -48,38 +53,50 @@ def _freeze_json(value: object, path: str) -> object:
     return _artifact_freeze_json(value, path, error=_contract_error)
 
 
-def _redacted_record_value(value: object, *, _depth: int) -> object:
+def _redacted_record_value(value: object, *, bounded_text: bool, _mask_private: bool, _depth: int) -> object:
     if isinstance(value, str):
-        return redact_string(value)
+        return redact_string(value) if bounded_text else _redact_export_text(value)
     if isinstance(value, bytes | bytearray):
         return redact_string(bytes(value).decode("utf-8", errors="replace"))
     if value is None or isinstance(value, bool | int | float):
         return value
-    if _depth >= MAX_METADATA_DEPTH:
+    if bounded_text and _depth >= MAX_METADATA_DEPTH:
         return TRUNCATED
     if isinstance(value, Mapping):
-        return redact_record_payload(cast("Mapping[str, object]", value), _depth=_depth)
+        return redact_record_payload(value, bounded_text=bounded_text, _mask_private=_mask_private, _depth=_depth)
     if isinstance(value, list | tuple):
-        return [_redacted_record_value(nested, _depth=_depth + 1) for nested in value]
+        return [
+            _redacted_record_value(nested, bounded_text=bounded_text, _mask_private=_mask_private, _depth=_depth + 1)
+            for nested in value
+        ]
     return redact_string(repr(value))
 
 
-def redact_record_payload(value: Mapping[str, object], *, _depth: int = 0) -> dict[str, object]:
-    """Copy runtime fields with credential redaction, not a bounded evidence projection.
+def redact_record_payload(
+    value: Mapping[str, object],
+    *,
+    bounded_text: bool = False,
+    public_fields: frozenset[str] = frozenset(),
+    _mask_private: bool = False,
+    _depth: int = 0,
+) -> dict[str, object]:
+    """Copy runtime fields and redact credential content.
 
-    Every non-credential field remains present. Text length and nesting limits still apply. Use the record's
-    ``to_evidence_dict`` method for retained evidence without field names or values.
+    Preserve text and nesting in live records. Use ``to_evidence_dict`` for retained evidence without field values.
     """
-    if _depth >= MAX_METADATA_DEPTH:
+    if bounded_text and _depth >= MAX_METADATA_DEPTH:
         return {TRUNCATED: TRUNCATED}
     redacted: dict[str, object] = {}
     for key, nested in value.items():
-        if not isinstance(key, str):
+        if not isinstance(key, str) or _redact_export_text(key) != key:
             continue
-        if is_sensitive_record_key(key):
-            redacted[key] = REDACTED
-        else:
-            redacted[key] = _redacted_record_value(nested, _depth=_depth + 1)
+        if _mask_private:
+            nested = _private_masked(key, nested)
+        elif key not in public_fields and is_sensitive_record_key(key):
+            nested = REDACTED
+        redacted[key] = _redacted_record_value(
+            nested, bounded_text=bounded_text, _mask_private=_mask_private, _depth=_depth + 1
+        )
     return redacted
 
 
@@ -116,7 +133,7 @@ def _container_projection(
         elif isinstance(value, Mapping):
             name = cast("str", key)
             fields[redact_string(name)] = _record_projection(
-                _private_masked(name, nested), budget=budget, depth=depth + 1
+                _private_masked(name, nested, bounded=True), budget=budget, depth=depth + 1
             )
         else:
             entries.append(_record_projection(nested, budget=budget, depth=depth + 1))
@@ -128,10 +145,15 @@ def _container_projection(
     return output
 
 
-def _private_masked(name: str, nested: object) -> object:
+def _private_masked(name: str, nested: object, *, bounded: bool = False) -> object:
     """Return the redaction marker for sensitive or private field names, else the value."""
-    normalized = name.lower().replace("-", "_")
-    if is_sensitive_record_key(name) or any(part in normalized for part in _PRIVATE_RECORD_PARTS):
+    normalized = normalize_record_key(name)
+    if (
+        is_sensitive_record_key(name)
+        or normalized == "contact"
+        or (bounded and "contact" in normalized)
+        or record_key_matches(normalized, _PRIVATE_RECORD_PARTS)
+    ):
         return REDACTED
     return nested
 
@@ -159,6 +181,10 @@ def _structural_scalar(value: object) -> str:
 
 def _serialized_record_payload(value: Mapping[str, object]) -> dict[str, object]:
     return cast("dict[str, object]", _record_projection(value, budget=[_MAX_RECORD_NODES]))
+
+
+def _redact_export_text(value: str) -> str:
+    return redact_string(sanitize_uri(value), bounded=False)
 
 
 def _record_evidence(kind: str, value: object) -> dict[str, object]:
@@ -446,12 +472,39 @@ class NativeRecord:
             "extensions": _serialized_record_payload(self.extensions),
         }
 
+    def to_lossless_dict(self) -> dict[str, object]:
+        """Export a schema-v1 record with full non-sensitive data.
+
+        Raise DataSluiceError if the identifier cannot be exported without redaction.
+        """
+        if _redact_export_text(self.id.value) != self.id.value:
+            raise _contract_error("native_record.id")
+        payload = redact_record_payload(self.payload, _mask_private=True)
+        if self.platform == CatalogPlatform.UDATA and self.resource_kind == ResourceKind.DATASET:
+            visibility = self.payload.get("private")
+            if isinstance(visibility, bool):
+                payload["private"] = visibility
+            url = self.payload.get("authorization_request_url")
+            if isinstance(url, str):
+                payload["authorization_request_url"] = _redact_export_text(url)
+            elif url is None and "authorization_request_url" in self.payload:
+                payload["authorization_request_url"] = None
+        return {
+            "schema_version": 1,
+            "kind": self.kind,
+            "platform": self.platform.value,
+            "resource_kind": self.resource_kind.value,
+            "id": self.id.to_dict(),
+            "payload": payload,
+            "extensions": redact_record_payload(self.extensions, _mask_private=True),
+        }
+
     def to_evidence_dict(self) -> dict[str, object]:
         """Return bounded structure without identifiers, field names, or scalar values."""
         return _record_evidence("native_record", (self.payload, self.extensions))
 
     @classmethod
-    def from_dict(cls, value: object) -> NativeRecord:
+    def from_dict(cls, value: object) -> Self:
         """Decode one strict native record envelope; the lossless wire form is v1 and the bounded artifact is v2."""
         data = _strict_envelope(
             value,
@@ -528,6 +581,14 @@ class MappingRecord:
     def to_dict(self) -> dict[str, object]:
         """Return a bounded, redacted copy, not a lossless or value-free evidence export."""
         return {"schema_version": 2, "kind": "mapping_record", "payload": _serialized_record_payload(self.payload)}
+
+    def to_lossless_dict(self) -> dict[str, object]:
+        """Export a schema-v1 record with full non-sensitive data."""
+        return {
+            "schema_version": 1,
+            "kind": self.kind,
+            "payload": redact_record_payload(self.payload, _mask_private=True),
+        }
 
     def to_evidence_dict(self) -> dict[str, object]:
         """Return bounded structure without field names or scalar values."""
@@ -639,7 +700,9 @@ class PlatformMetadata:
             "platform": self.platform.value,
             "api_version": self.api_version,
             "deployment": self.deployment,
-            "extensions": redact_record_payload(cast("Mapping[str, object]", _thaw_json(self.extensions))),
+            "extensions": redact_record_payload(
+                cast("Mapping[str, object]", _thaw_json(self.extensions)), bounded_text=True
+            ),
         }
 
     @classmethod

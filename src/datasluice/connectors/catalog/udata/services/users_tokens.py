@@ -252,7 +252,7 @@ def _read_call[R](
 
 def _read_settled[T](
     call: Callable[..., Response],
-    resolve: Callable[[], object],
+    resolve: Callable[[str], object],
     emit: Emitter,
     route: _ReadRoute,
     decoder: Decoder[T],
@@ -261,7 +261,7 @@ def _read_settled[T](
     try:
         credential = None
         if route.name not in _PUBLIC:
-            credential = _permission_evidence(route.name, operation, resolve(), route.permissions)
+            credential = _permission_evidence(route.name, operation, resolve(operation), route.permissions)
         method, path, headers, _ = wire.build_request(route.name, identifier=route.identifier, query=route.query)
         _, payload, _ = _read_call(call, operation, (method, path, headers), route.permissions, credential)
         result = decoder(route.name, payload)
@@ -274,7 +274,7 @@ def _read_settled[T](
 
 async def _read_settled_async[T](
     call: Callable[..., Awaitable[Response]],
-    resolve: Callable[[], Awaitable[object]],
+    resolve: Callable[[str], Awaitable[object]],
     emit: Emitter,
     route: _ReadRoute,
     decoder: Decoder[T],
@@ -283,7 +283,7 @@ async def _read_settled_async[T](
     try:
         credential = None
         if route.name not in _PUBLIC:
-            credential = _permission_evidence(route.name, operation, await resolve(), route.permissions)
+            credential = _permission_evidence(route.name, operation, await resolve(operation), route.permissions)
         method, path, headers, _ = wire.build_request(route.name, identifier=route.identifier, query=route.query)
         _, payload, _ = await _read_call(call, operation, (method, path, headers), route.permissions, credential)
         result = decoder(route.name, payload)
@@ -373,7 +373,7 @@ def _write_failure(state: _WriteState, route: _WriteRoute, error: BaseException,
 
 def _write_settled(
     call: Callable[..., Response],
-    resolve: Callable[[], object],
+    resolve: Callable[[str], object],
     emit: Emitter,
     route: _WriteRoute,
 ) -> Result:
@@ -382,7 +382,7 @@ def _write_settled(
         _enforce_mutation_policy(
             state.operation, state.target, route.mutation_policy, destructive=route.name in _DESTRUCTIVE
         )
-        credential, request = _write_request(route, resolve())
+        credential, request = _write_request(route, resolve(state.operation))
         status, state.payload, state.response = _write_call(call, credential, route, request, state.upload)
         if route.name == "create_api_token":
             state.response = RuntimeResponse(status_code=status, headers={}, body=b"")
@@ -396,7 +396,7 @@ def _write_settled(
 
 async def _write_settled_async(
     call: Callable[..., Awaitable[Response]],
-    resolve: Callable[[], Awaitable[object]],
+    resolve: Callable[[str], Awaitable[object]],
     emit: Emitter,
     route: _WriteRoute,
 ) -> Result:
@@ -405,7 +405,7 @@ async def _write_settled_async(
         _enforce_mutation_policy(
             state.operation, state.target, route.mutation_policy, destructive=route.name in _DESTRUCTIVE
         )
-        credential, request = _write_request(route, await resolve())
+        credential, request = _write_request(route, await resolve(state.operation))
         status, state.payload, state.response = await _write_call(call, credential, route, request, state.upload)
         if route.name == "create_api_token":
             state.response = RuntimeResponse(status_code=status, headers={}, body=b"")

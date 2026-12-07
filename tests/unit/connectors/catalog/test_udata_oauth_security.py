@@ -246,10 +246,10 @@ class _Client:
         self.location: str | None = None
         self.fail_success_event = False
 
-    def _resolved_credential(self) -> object:
+    def _resolved_credential(self, _operation: str) -> object:
         return CREDENTIAL
 
-    async def _resolved_credential_async(self) -> object:
+    async def _resolved_credential_async(self, _operation: str) -> object:
         return CREDENTIAL
 
     def _emit(self, _operation: str, outcome: str) -> None:

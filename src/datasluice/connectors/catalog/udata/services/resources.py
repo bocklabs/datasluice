@@ -538,7 +538,8 @@ class SyncResourcesService:
         mutation_policy: Policy = None,
     ) -> Result:
         try:
-            method, path, _, body = wire.v2_extras_request("PUT", dataset_id, resource_id, dict(values))
+            payload = dict(values)
+            method, path, _, body = wire.v2_extras_request("PUT", dataset_id, resource_id, payload)
         except SETTLEMENT_ERRORS as error:
             _reject_receipt(
                 error,
@@ -553,7 +554,7 @@ class SyncResourcesService:
             resource_id,
             mutation_policy,
             "extras_updated",
-            False,
+            any(value is None for value in payload.values()),
             lambda: self._call(method, path, body, permissions, mutation_policy),
         )
 
@@ -589,7 +590,9 @@ class SyncResourcesService:
         self, method: str, path: str, body: object, permissions: Permissions, policy: Policy
     ) -> tuple[int, object, object]:
         capability_operation = _dispatch_operation(policy)
-        resolved = _require_mutation_permission(self._client._resolved_credential(), capability_operation, permissions)
+        resolved = _require_mutation_permission(
+            self._client._resolved_credential(capability_operation), capability_operation, permissions
+        )
         return self._client._dataset_call(
             method=method,
             path=path,
@@ -610,7 +613,9 @@ class SyncResourcesService:
         policy: Policy,
     ) -> tuple[int, object, object]:
         capability_operation = _dispatch_operation(policy)
-        resolved = _require_mutation_permission(self._client._resolved_credential(), capability_operation, permissions)
+        resolved = _require_mutation_permission(
+            self._client._resolved_credential(capability_operation), capability_operation, permissions
+        )
         return self._client._dataset_call(
             method=method,
             path=path,
@@ -1000,7 +1005,8 @@ class AsyncResourcesService:
         mutation_policy: Policy = None,
     ) -> Result:
         try:
-            method, path, _, body = wire.v2_extras_request("PUT", dataset_id, resource_id, dict(values))
+            payload = dict(values)
+            method, path, _, body = wire.v2_extras_request("PUT", dataset_id, resource_id, payload)
         except ASYNC_SETTLEMENT_ERRORS as error:
             _reject_receipt(
                 error,
@@ -1015,7 +1021,7 @@ class AsyncResourcesService:
             resource_id,
             mutation_policy,
             "extras_updated",
-            False,
+            any(value is None for value in payload.values()),
             lambda: self._call(method, path, body, permissions, mutation_policy),
             operation=wire.EXTRAS_UPDATE_OPERATION,
         )
@@ -1054,7 +1060,7 @@ class AsyncResourcesService:
     ) -> tuple[int, object, object]:
         capability_operation = _dispatch_operation(policy)
         resolved = _require_mutation_permission(
-            await self._client._resolved_credential_async(), capability_operation, permissions
+            await self._client._resolved_credential_async(capability_operation), capability_operation, permissions
         )
         return await self._client._dataset_call_async(
             method=method,
@@ -1077,7 +1083,7 @@ class AsyncResourcesService:
     ) -> tuple[int, object, object]:
         capability_operation = _dispatch_operation(policy)
         resolved = _require_mutation_permission(
-            await self._client._resolved_credential_async(), capability_operation, permissions
+            await self._client._resolved_credential_async(capability_operation), capability_operation, permissions
         )
         return await self._client._dataset_call_async(
             method=method,

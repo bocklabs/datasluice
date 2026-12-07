@@ -181,7 +181,7 @@ class SyncWorkerJobsService(SyncCatalogService):
             permissions=permissions,
             deadline=deadline,
             credential=_require_mutation_permission(
-                self._client._resolved_credential(), operation, permissions, admin=True
+                self._client._resolved_credential(operation), operation, permissions, admin=True
             ),
         )
 
@@ -189,7 +189,7 @@ class SyncWorkerJobsService(SyncCatalogService):
         """Run one workers write behind explicit admin permission evidence."""
         return _dataset_mutate(
             self._client._dataset_call,
-            self._client._resolved_credential(),
+            self._client._resolved_credential(operation),
             permissions,
             policy,
             operation,
@@ -329,7 +329,7 @@ class AsyncWorkerJobsService(AsyncCatalogService):
             permissions=permissions,
             deadline=deadline,
             credential=_require_mutation_permission(
-                await self._client._resolved_credential_async(), operation, permissions, admin=True
+                await self._client._resolved_credential_async(operation), operation, permissions, admin=True
             ),
         )
 
@@ -339,7 +339,7 @@ class AsyncWorkerJobsService(AsyncCatalogService):
         """Run one workers write behind explicit async admin permission evidence."""
         return await _dataset_mutate(
             self._client._dataset_call_async,
-            await self._client._resolved_credential_async(),
+            await self._client._resolved_credential_async(operation),
             permissions,
             policy,
             operation,
