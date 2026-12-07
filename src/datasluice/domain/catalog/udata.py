@@ -145,8 +145,20 @@ def _freeze_mapping(value: Mapping[str, object], path: str) -> Mapping[str, obje
     return frozen
 
 
-def _redacted_mapping(value: Mapping[str, object], path: str) -> Mapping[str, object]:
-    return _freeze_mapping(redact_record_payload(_freeze_mapping(value, path)), path)
+def _redacted_mapping(
+    value: Mapping[str, object],
+    path: str,
+    *,
+    public_group: str | None = None,
+    public_fields: frozenset[str] = frozenset(),
+) -> Mapping[str, object]:
+    frozen = _freeze_mapping(value, path)
+    redacted = redact_record_payload(frozen)
+    if public_group is not None:
+        group = frozen.get(public_group)
+        if isinstance(group, Mapping):
+            redacted[public_group] = redact_record_payload(group, public_fields=public_fields)
+    return _freeze_mapping(redacted, path)
 
 
 def _query_filter_text(value: object, key: str) -> str:
@@ -453,7 +465,9 @@ class SiteProfile:
             raise ValueError("uData site presence must be an immutable set of field names.")
         if not present.issubset(frozen):
             raise ValueError("uData site presence cannot include omitted fields.")
-        frozen = _freeze_mapping(redact_record_payload(frozen), "udata.site_profile.payload")
+        frozen = _redacted_mapping(
+            frozen, "udata.site_profile.payload", public_group="themes", public_fields=frozenset({"header"})
+        )
         object.__setattr__(self, "payload", frozen)
         object.__setattr__(self, "present_fields", present.intersection(frozen))
         object.__setattr__(self, "extensions", _site_profile_extensions(frozen, self.extensions))
@@ -823,7 +837,16 @@ class SiteDocument:
             raise ValueError("uData site documents require a SHA-256 digest.")
         object.__setattr__(self, "metadata", _redacted_mapping(self.metadata, "udata.site_document.metadata"))
         if self.data is not None:
-            object.__setattr__(self, "data", _redacted_mapping(self.data, "udata.site_document.data"))
+            object.__setattr__(
+                self,
+                "data",
+                _redacted_mapping(
+                    self.data,
+                    "udata.site_document.data",
+                    public_group="@context",
+                    public_fields=frozenset({"body", "header"}),
+                ),
+            )
         _require_optional_text(self.location, "uData site document locations must be non-empty strings when supplied.")
         _require_optional_text(self.format, "uData site document formats must be non-empty strings when supplied.")
 

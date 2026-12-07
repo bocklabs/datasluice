@@ -400,6 +400,41 @@ def test_close_during_credential_resolution_prevents_the_pending_read() -> None:
     assert len(transport.requests) == 2
 
 
+@pytest.mark.parametrize("asynchronous", [False, True])
+def test_refresh_during_cached_route_admission_stops_dispatch(
+    asynchronous: bool, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    check = UDataRouteGate._check
+    armed = False
+
+    def invalidate_then_check(
+        surface: UDataRouteSurface, method: str, path: str, operation: str, version: str, api: str
+    ) -> None:
+        if armed:
+            client.invalidate()
+        check(surface, method, path, operation, version, api)
+
+    monkeypatch.setattr(UDataRouteGate, "_check", staticmethod(invalidate_then_check))
+    origin = "http://127.0.0.1:5640"
+    client: SyncUDataClient | AsyncUDataClient
+    if asynchronous:
+        transport = RecordingAsyncTransport()
+        client = AsyncUDataClient(transport, declared_udata_profile(), origin=origin)
+        asyncio.run(client.datasets_list(*_datasets_operation()))
+        armed = True
+        with pytest.raises(CatalogUnavailableError):
+            asyncio.run(client.datasets_list(*_datasets_operation()))
+        assert len(transport.requests) == 3
+    else:
+        sync_transport = RecordingTransport()
+        client = SyncUDataClient(sync_transport, declared_udata_profile(), origin=origin)
+        client.datasets_list(*_datasets_operation())
+        armed = True
+        with pytest.raises(CatalogUnavailableError):
+            client.datasets_list(*_datasets_operation())
+        assert len(sync_transport.requests) == 3
+
+
 def test_close_during_retry_delay_prevents_another_dispatch() -> None:
     class RetryTransport(RecordingAsyncTransport):
         async def send(self, request: RuntimeRequest) -> RuntimeResponse:

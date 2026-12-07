@@ -699,7 +699,7 @@ class SyncDatasetsService:
             "unfollowed",
         )
 
-    def list(self, query: DatasetListQuery | None = None) -> UDataPageEnvelope:
+    def list(self, query: DatasetListQuery | None = None) -> UDataPageEnvelope[NativeDatasetRecord]:
         """GET /api/1/datasets/ (row 39)."""
         operation = wire.DATASET_OPERATIONS["list"]
         method, path, _, _ = wire.list_request(query or DatasetListQuery())
@@ -867,14 +867,14 @@ class SyncDatasetsService:
         status, payload, _ = self._client._dataset_call(method=method, path=path, owning_operation=operation)
         return wire.parse_suggestions(payload, operation=operation, status_code=status)
 
-    def search_v2(self, query: DatasetSearchQuery | None = None) -> UDataPageEnvelope:
+    def search_v2(self, query: DatasetSearchQuery | None = None) -> UDataPageEnvelope[NativeDatasetRecord]:
         """GET /api/2/datasets/search/ (row 75); retains facets and native links."""
         operation = wire.DATASET_OPERATIONS["v2_search"]
         method, path, _, _ = wire.v2_search_request(query or DatasetSearchQuery())
         status, payload, _ = self._client._dataset_call(method=method, path=path, owning_operation=operation)
         return _shape_page(payload, operation=operation, status_code=status)
 
-    def list_v2(self, query: DatasetListQuery | None = None) -> UDataPageEnvelope:
+    def list_v2(self, query: DatasetListQuery | None = None) -> UDataPageEnvelope[NativeDatasetRecord]:
         """GET /api/2/datasets/ (row 76); retains native pagination links."""
         operation = wire.DATASET_OPERATIONS["v2_list"]
         method, path, _, _ = wire.v2_list_request(query or DatasetListQuery())
@@ -1025,7 +1025,7 @@ def _decode_mutation_extras(payload: object, operation: str) -> Mapping[str, obj
     return wire.parse_extras(payload, operation=operation)
 
 
-def _shape_page(payload: object, *, operation: str, status_code: int) -> UDataPageEnvelope:
+def _shape_page(payload: object, *, operation: str, status_code: int) -> UDataPageEnvelope[NativeDatasetRecord]:
     """Decode a native page retaining links, field presence, and v2 facets."""
     try:
         page = parse_native_page(payload, operation=operation)
@@ -1103,7 +1103,7 @@ class AsyncDatasetsService:
             "unfollowed",
         )
 
-    async def list(self, query: DatasetListQuery | None = None) -> UDataPageEnvelope:
+    async def list(self, query: DatasetListQuery | None = None) -> UDataPageEnvelope[NativeDatasetRecord]:
         """GET /api/1/datasets/ (row 39)."""
         operation = wire.DATASET_OPERATIONS["list"]
         method, path, _, _ = wire.list_request(query or DatasetListQuery())
@@ -1274,7 +1274,7 @@ class AsyncDatasetsService:
         )
         return wire.parse_suggestions(payload, operation=operation, status_code=status)
 
-    async def search_v2(self, query: DatasetSearchQuery | None = None) -> UDataPageEnvelope:
+    async def search_v2(self, query: DatasetSearchQuery | None = None) -> UDataPageEnvelope[NativeDatasetRecord]:
         """GET /api/2/datasets/search/ (row 75); retains facets and native links."""
         operation = wire.DATASET_OPERATIONS["v2_search"]
         method, path, _, _ = wire.v2_search_request(query or DatasetSearchQuery())
@@ -1283,7 +1283,7 @@ class AsyncDatasetsService:
         )
         return _shape_page(payload, operation=operation, status_code=status)
 
-    async def list_v2(self, query: DatasetListQuery | None = None) -> UDataPageEnvelope:
+    async def list_v2(self, query: DatasetListQuery | None = None) -> UDataPageEnvelope[NativeDatasetRecord]:
         """GET /api/2/datasets/ (row 76); retains native pagination links."""
         operation = wire.DATASET_OPERATIONS["v2_list"]
         method, path, _, _ = wire.v2_list_request(query or DatasetListQuery())

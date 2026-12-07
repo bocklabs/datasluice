@@ -189,13 +189,13 @@ class SiteVersionGate:
         request = self._probe_request(deadline)
         try:
             response = self._transport.send(request)
-        except BudgetExhaustedError:
-            raise
+        except BudgetExhaustedError as error:
+            failure = self._budget_error(error)
         except Exception:
-            pass
+            failure = self._transport_error()
         else:
             return self._decode_probe(response, deadline)
-        raise self._transport_error()
+        raise failure
 
     def _probe_request(self, deadline: DeadlineMonitor | None) -> RuntimeRequest:
         if deadline is not None:
@@ -208,6 +208,18 @@ class SiteVersionGate:
             body=None,
             max_response_bytes=_SITE_PROBE_MAX_BYTES,
             deadline=deadline,
+        )
+
+    @staticmethod
+    def _budget_error(error: BudgetExhaustedError) -> CatalogError:
+        return BudgetExhaustedError(
+            "The uData site probe exhausted its time budget.",
+            operation=SITE_OPERATION_ID,
+            platform="udata",
+            capability_state="unavailable",
+            elapsed_seconds=error.elapsed_seconds,
+            budget_seconds=error.budget_seconds,
+            safe_action="Increase the time budget or retry when the deployment is available.",
         )
 
     @staticmethod
@@ -311,10 +323,10 @@ class AsyncSiteVersionGate(SiteVersionGate):
         request = self._probe_request(deadline)
         try:
             response = await self._async_transport.send(request)
-        except BudgetExhaustedError:
-            raise
+        except BudgetExhaustedError as error:
+            failure = self._budget_error(error)
         except Exception:
-            pass
+            failure = self._transport_error()
         else:
             return self._decode_probe(response, deadline)
-        raise self._transport_error()
+        raise failure

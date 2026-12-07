@@ -88,7 +88,7 @@ class NativePageMetadata:
         }
 
 
-class UDataPageEnvelope(ResultEnvelope[UDataResultItem]):
+class UDataPageEnvelope[T: UDataResultItem = UDataResultItem](ResultEnvelope[T]):
     """A result envelope carrying typed native pagination beside normalized paging."""
 
     native_page: NativePageMetadata
@@ -96,7 +96,7 @@ class UDataPageEnvelope(ResultEnvelope[UDataResultItem]):
     def __init__(
         self,
         *,
-        items: tuple[UDataResultItem, ...],
+        items: tuple[T, ...],
         page: PageInfo | None,
         platform: PlatformMetadata,
         native_page: NativePageMetadata,
@@ -204,7 +204,7 @@ def parse_dataset_summary(
     return _native_dataset(item)
 
 
-def shape_native_page(page: NativePage, records: tuple[UDataResultItem, ...]) -> UDataPageEnvelope:
+def shape_native_page[T: UDataResultItem](page: NativePage, records: tuple[T, ...]) -> UDataPageEnvelope[T]:
     """Shape one decoded native page and its bound records into the typed result envelope.
 
     The native pager preserves field presence and redacts credentials in links.
@@ -241,10 +241,13 @@ def shape_native_page(page: NativePage, records: tuple[UDataResultItem, ...]) ->
 
 def shape_dataset_page(
     page: NativePage, *, operation: str = _DATASETS_OPERATION_ID, status_code: int | None = None
-) -> UDataPageEnvelope:
+) -> UDataPageEnvelope[NativeDatasetRecord]:
     """Shape one decoded native page into the typed result envelope."""
-    records = tuple(parse_dataset_summary(item, operation=operation, status_code=status_code) for item in page.items)
-    return shape_native_page(page, records)
+    return shape_native_page(page, dataset_page_items(page, operation=operation, status_code=status_code))
+
+
+def dataset_page_items(page: NativePage, *, operation: str, status_code: int | None) -> tuple[NativeDatasetRecord, ...]:
+    return tuple(parse_dataset_summary(item, operation=operation, status_code=status_code) for item in page.items)
 
 
 def unimplemented_family(operation: str) -> NativeCatalogError:

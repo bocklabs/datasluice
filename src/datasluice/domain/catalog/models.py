@@ -19,6 +19,8 @@ from datasluice.domain.catalog.redaction import (
     REDACTED,
     TRUNCATED,
     is_sensitive_record_key,
+    normalize_record_key,
+    record_key_matches,
     redact_string,
 )
 from datasluice.exceptions import DataSluiceError
@@ -27,7 +29,9 @@ _VALUE_RECORD_VALUE_PATH = "value_record.value"
 _MAPPING_RECORD_PAYLOAD_PATH = "mapping_record.payload"
 _NATIVE_RECORD_PAYLOAD_PATH = "native_record.payload"
 _MAX_RECORD_NODES = 256
-_PRIVATE_RECORD_PARTS = ("private", "internal", "email", "e_mail", "phone", "address", "contact", "origin")
+_PRIVATE_RECORD_PARTS = frozenset(
+    {"private", "internal", "email", "e_mail", "phone", "address", "contact_details", "contact_info", "origin"}
+)
 
 
 def _envelope_item(item: object) -> dict[str, object]:
@@ -69,7 +73,12 @@ def _redacted_record_value(value: object, *, bounded_text: bool, _mask_private: 
 
 
 def redact_record_payload(
-    value: Mapping[str, object], *, bounded_text: bool = False, _mask_private: bool = False, _depth: int = 0
+    value: Mapping[str, object],
+    *,
+    bounded_text: bool = False,
+    public_fields: frozenset[str] = frozenset(),
+    _mask_private: bool = False,
+    _depth: int = 0,
 ) -> dict[str, object]:
     """Copy runtime fields and redact credential content.
 
@@ -83,7 +92,7 @@ def redact_record_payload(
             continue
         if _mask_private:
             nested = _private_masked(key, nested)
-        elif is_sensitive_record_key(key):
+        elif key not in public_fields and is_sensitive_record_key(key):
             nested = REDACTED
         redacted[key] = _redacted_record_value(
             nested, bounded_text=bounded_text, _mask_private=_mask_private, _depth=_depth + 1
@@ -124,7 +133,7 @@ def _container_projection(
         elif isinstance(value, Mapping):
             name = cast("str", key)
             fields[redact_string(name)] = _record_projection(
-                _private_masked(name, nested), budget=budget, depth=depth + 1
+                _private_masked(name, nested, bounded=True), budget=budget, depth=depth + 1
             )
         else:
             entries.append(_record_projection(nested, budget=budget, depth=depth + 1))
@@ -136,10 +145,15 @@ def _container_projection(
     return output
 
 
-def _private_masked(name: str, nested: object) -> object:
+def _private_masked(name: str, nested: object, *, bounded: bool = False) -> object:
     """Return the redaction marker for sensitive or private field names, else the value."""
-    normalized = name.lower().replace("-", "_")
-    if is_sensitive_record_key(name) or any(part in normalized for part in _PRIVATE_RECORD_PARTS):
+    normalized = normalize_record_key(name)
+    if (
+        is_sensitive_record_key(name)
+        or normalized == "contact"
+        or (bounded and "contact" in normalized)
+        or record_key_matches(normalized, _PRIVATE_RECORD_PARTS)
+    ):
         return REDACTED
     return nested
 

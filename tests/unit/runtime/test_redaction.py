@@ -53,8 +53,8 @@ def test_userinfo_credentials_are_masked_in_both_directions() -> None:
     uri = "https://user:secret-value@portal.example/dataset"
 
     assert contains_credential_content(uri)
-    assert redact_string(uri) == "https://user:***@portal.example/dataset"
-    scrubbed = "https://user:***@portal.example/dataset"
+    scrubbed = "https://***@portal.example/dataset"
+    assert redact_string(uri) == scrubbed
     assert contains_credential_content(scrubbed)
     assert redact_string(scrubbed) == scrubbed
 

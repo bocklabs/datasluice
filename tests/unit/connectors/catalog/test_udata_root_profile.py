@@ -45,6 +45,7 @@ from datasluice.domain.catalog.models import NativeRecord
 from datasluice.domain.catalog.receipts import MutationReceipt
 from datasluice.domain.catalog.safety import ConcurrencyPolicy, ConfirmationPolicy, MutationPolicy
 from datasluice.errors.catalog import (
+    BudgetExhaustedError,
     CatalogUnavailableError,
     CatalogValidationError,
     ForbiddenError,
@@ -133,6 +134,31 @@ def test_gate_does_not_chain_untrusted_transport_errors() -> None:
     assert cause is not None
     assert cause.__cause__ is None
     assert cause.__context__ is None
+    assert raised.value.__context__ is None
+    assert "fixture-origin" not in "".join(traceback.format_exception(raised.value))
+
+
+def test_site_probe_preserves_budget_failure_without_transport_details() -> None:
+    class Transport:
+        def send(self, request: RuntimeRequest) -> RuntimeResponse:
+            raise BudgetExhaustedError(
+                "Untrusted error from fixture-origin",
+                operation="fixture-probe",
+                platform="udata",
+                elapsed_seconds=2.0,
+                budget_seconds=1.0,
+                safe_action="Retry fixture-origin",
+            ) from TransportError("Connection refused by fixture-origin")
+
+        def close(self) -> None:
+            return None
+
+    gate = SiteVersionGate(origin=_ORIGIN, transport=Transport(), ttl_seconds=60)
+    with pytest.raises(BudgetExhaustedError) as raised:
+        gate.require_current(None)
+    assert raised.value.elapsed_seconds == 2.0
+    assert raised.value.budget_seconds == 1.0
+    assert raised.value.__cause__ is None
     assert raised.value.__context__ is None
     assert "fixture-origin" not in "".join(traceback.format_exception(raised.value))
 
@@ -2440,7 +2466,12 @@ def test_root_profile_models_are_typed_and_immutable() -> None:
 def test_root_profile_model_reprs_hide_configuration_values() -> None:
     marker = "sensitive-site-configuration"
     profile = SiteProfile.from_payload(
-        {**_site_body(), "configs": {"api_key": marker}, "portal_extension": {"client_secret": marker}}
+        {
+            **_site_body(),
+            "configs": {"privateKey": marker},
+            "portal_extension": {"clientKey": marker},
+            "themes": {"header": {"title": "Public heading", "accessKey": marker}},
+        }
     )
     patch = SitePatchInput(configs={"marker": marker}, settings={"marker": marker})
     result = SiteMutationResult(
@@ -2457,6 +2488,20 @@ def test_root_profile_model_reprs_hide_configuration_values() -> None:
     assert marker not in repr(result)
     assert marker not in json.dumps(profile.to_dict())
     assert marker not in json.dumps(result.to_dict())
+    assert profile.payload["themes"] == {"header": {"title": "Public heading", "accessKey": "***"}}
+
+
+def test_jsonld_context_preserves_public_terms_and_redacts_credentials() -> None:
+    data = {"@context": {"body": "schema:text", "header": "schema:headline", "tokenization": "schema:name"}}
+    document = SiteDocument(
+        endpoint="jsonld",
+        media_type="application/ld+json",
+        status_code=200,
+        size_bytes=1,
+        sha256="0" * 64,
+        data={**data, "consumerKey": "fixture-value"},
+    )
+    assert document.to_dict()["payload"] == {**data, "consumerKey": "***"}
 
 
 def test_normalize_origin_rejects_a_mount_path() -> None:

@@ -43,6 +43,7 @@ from datasluice.runtime.transport.base import RuntimeRequest, RuntimeResponse, T
 from tests.helpers.udata_test_support import swagger_response
 
 if TYPE_CHECKING:
+    from datasluice.connectors.catalog.udata.models.datasets import NativeDatasetRecord
     from datasluice.domain.catalog.operations import OperationId
 
 _USER_CREDENTIAL = UDataCredential(api_key="secret-key")
@@ -195,6 +196,7 @@ def test_row39_list_datasets_exact_wire_and_projection() -> None:
     assert len(envelope.items) == 1
     assert isinstance(envelope.items[0], NativeRecord)
     assert envelope.items[0].id.value == "abc"
+    assert envelope.items[0].timestamps == {}
     assert envelope.page is not None
     assert envelope.page.total_items == 1
 
@@ -1053,7 +1055,7 @@ def test_v2_search_redacts_facet_credentials_in_async_results() -> None:
     )
     client = _async_client(routes)
 
-    async def run() -> mapping.UDataPageEnvelope:
+    async def run() -> mapping.UDataPageEnvelope[NativeDatasetRecord]:
         async with client as active:
             return await active.datasets.search_v2(DatasetSearchQuery())
 
@@ -1279,7 +1281,7 @@ def test_wr05_v1_page_retains_previous_link_and_field_presence() -> None:
         "data": [_dataset_doc()],
         "page": 2,
         "page_size": 20,
-        "previous_page": "http://127.0.0.1:5640/api/1/datasets/?page=1",
+        "previous_page": "http://fixture-user:fixture-value@127.0.0.1:5640/api/1/datasets/?page=1",
         "next_page": "/api/1/datasets/?page=3&%74oken=redact-this",
         "total": 3,
     }
@@ -1287,13 +1289,13 @@ def test_wr05_v1_page_retains_previous_link_and_field_presence() -> None:
     with _sync_client(routes) as client:
         envelope = client.datasets.list()
 
-    assert envelope.native_page.previous_page == "http://127.0.0.1:5640/api/1/datasets/?page=1"
+    assert envelope.native_page.previous_page == "http://***@127.0.0.1:5640/api/1/datasets/?page=1"
     assert envelope.native_page.next_page == f"/api/1/datasets/?page=3&%74oken={REDACTED}"
     assert "redact-this" not in repr(envelope)
     assert "previous_page" in envelope.native_page.present_fields
     assert envelope.platform is not None
     metadata = cast("dict[str, object]", envelope.platform.extensions["udata.page"])
-    assert metadata["previous_page"] == "http://127.0.0.1:5640/api/1/datasets/?page=1"
+    assert metadata["previous_page"] == "http://***@127.0.0.1:5640/api/1/datasets/?page=1"
     assert "previous_page" in cast("list[str]", metadata["present_fields"])
 
 

@@ -138,7 +138,13 @@ def test_native_page_evidence_excludes_private_pagination_and_deployment_metadat
 
 def test_lossless_dataset_export_preserves_the_public_access_request_link() -> None:
     link = f"https://example.test/access?topic={'x' * 300}&flag&q=a%20b"
-    nested: object = {"antibody_count": 12, "api_key": "fixture-value", "%73ig=fixture-value": "ignored"}
+    nested: object = {
+        "antibody_count": 12,
+        "api%5Fkey": "fixture-value",
+        "%73ig=fixture-value": "ignored",
+        "original_title": "Original",
+        "secretariat": "Public office",
+    }
     for _ in range(10):
         nested = [nested]
     record = datasets.parse_dataset_detail(
@@ -148,6 +154,7 @@ def test_lossless_dataset_export_preserves_the_public_access_request_link() -> N
             "title": "Weather",
             "authorization_request_url": f"{link}#%73ig=fixture",
             "private": False,
+            "contact_points": [{"id": "public-contact-id", "email": "fixture@example.test"}],
             "extras": {"deep": nested},
         }
     )
@@ -156,7 +163,13 @@ def test_lossless_dataset_export_preserves_the_public_access_request_link() -> N
 
     assert restored.payload["authorization_request_url"] == f"{link}#%73ig=***"
     assert restored.payload["private"] is False
-    expected: object = {"antibody_count": 12, "api_key": "***"}
+    assert restored.payload["contact_points"] == ({"id": "public-contact-id", "email": "***"},)
+    expected: object = {
+        "antibody_count": 12,
+        "api%5Fkey": "***",
+        "original_title": "Original",
+        "secretariat": "Public office",
+    }
     for _ in range(10):
         expected = (expected,)
     assert record.payload["extras"] == {"deep": expected}

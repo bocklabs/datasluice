@@ -171,6 +171,15 @@ class UDataRouteGate:
             self._generation += 1
             self._cache.clear()
 
+    @property
+    def generation(self) -> int:
+        with self._lock:
+            return self._generation
+
+    def require_generation(self, generation: int, operation: str, path: str) -> None:
+        if generation != self.generation:
+            raise self._unavailable(operation, self.api_version(path) or "oauth")
+
     @staticmethod
     def api_version(path: str) -> str | None:
         path = urlsplit(path).path
@@ -257,6 +266,7 @@ class UDataRouteGate:
             except Exception:
                 raise self._unavailable(operation, api) from None
         self._check(surface, method, path, operation, observed_version, api)
+        self.require_generation(generation, operation, path)
 
     async def require_async(
         self,
@@ -272,8 +282,8 @@ class UDataRouteGate:
         async with self._async_lock_for():
             with self._lock:
                 surface = self._cached(api)
-            if surface is None:
                 generation = self._generation
+            if surface is None:
                 try:
                     response = await cast("AsyncCatalogTransport", self._transport).send(self._request(api, deadline))
                     surface = self._decode(response, api, deadline, generation)
@@ -282,6 +292,7 @@ class UDataRouteGate:
                 except Exception:
                     raise self._unavailable(operation, api) from None
         self._check(surface, method, path, operation, observed_version, api)
+        self.require_generation(generation, operation, path)
 
     @staticmethod
     def _check(surface: UDataRouteSurface, method: str, path: str, operation: str, version: str, api: str) -> None:
